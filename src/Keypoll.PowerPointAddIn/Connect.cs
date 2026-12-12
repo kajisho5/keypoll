@@ -168,6 +168,16 @@ namespace Keypoll.PowerPointAddIn
         /// <summary>ボタンを押した人への知らせの出し方。テストでは差し替える。</summary>
         internal Action<string> ShowMessage = message => MessageBox.Show(message, "keypoll", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
+        /// <summary>つなぐ先と役目の保存のしかた。テストでは差し替える。</summary>
+        internal Action<LinkSettings> SaveLink = AddInSettingsFile.Save;
+
+        /// <summary>
+        /// バックアップ（見るだけ）で、メイン PC がまだ締め切っていない結果を出しているときの、その質問。
+        /// メイン PC が締め切るまで集計を取り続けて、出した結果を描き直す。
+        /// </summary>
+        private string _followId;
+        private Action _followRedraw;
+
         private bool _showRunning;
         private CountBox _box;
         private string _boxText;
@@ -176,6 +186,7 @@ namespace Keypoll.PowerPointAddIn
 
         public void OnConnection(object application, int connectMode, object addInInst, ref Array custom)
         {
+            LinkPipe.Settings = AddInSettingsFile.Load();
             Attach(application);
             Guard(() =>
             {
@@ -259,8 +270,64 @@ namespace Keypoll.PowerPointAddIn
             }
         }
 
-        public bool GetEnabled(object control) =>
-            ControlId(control) != Ribbon.Choices || QuestionSpec.KindHasChoices(_kind);
+        public bool GetEnabled(object control)
+        {
+            switch (ControlId(control))
+            {
+                case Ribbon.Choices: return QuestionSpec.KindHasChoices(_kind);
+                case Ribbon.ServerAddress:
+                case Ribbon.ServerKey:
+                case Ribbon.Role: return LinkPipe.Settings.UseServer;
+                default: return true;
+            }
+        }
+
+        public string GetText(object control)
+        {
+            switch (ControlId(control))
+            {
+                case Ribbon.ServerAddress: return LinkPipe.Settings.Address;
+                case Ribbon.ServerKey: return LinkPipe.Settings.Key;
+                default: return "";
+            }
+        }
+
+        public void OnEditChange(object control, string text)
+        {
+            var id = ControlId(control);
+            Guard(() =>
+            {
+                var next = LinkPipe.Settings.Copy();
+                var value = (text ?? "").Trim();
+                if (id == Ribbon.ServerAddress) next.Address = value;
+                else if (id == Ribbon.ServerKey) next.Key = value;
+                else return;
+                ChangeLink(next);
+            }, true);
+        }
+
+        /// <summary>つなぐ先か役目を替える。保存して、新しい相手の状態を確かめ直す。</summary>
+        private void ChangeLink(LinkSettings next)
+        {
+            StopFollowing();
+            LinkPipe.Settings = next;
+            Invalidate(Ribbon.ServerAddress);
+            Invalidate(Ribbon.ServerKey);
+            Invalidate(Ribbon.Role);
+            _generation++;
+            ApplyReply(LinkPipe.Send(QuestionSpec.StatusJson), _generation);
+            SaveLink(next);
+        }
+
+        /// <summary>バックアップ（見るだけ）として動いているか。</summary>
+        private static bool WatchOnly
+        {
+            get
+            {
+                var settings = LinkPipe.Settings;
+                return settings.UseServer && settings.WatchOnly;
+            }
+        }
 
         public int GetItemCount(object control)
         {
@@ -268,6 +335,8 @@ namespace Keypoll.PowerPointAddIn
             {
                 case Ribbon.Kind: return QuestionSpec.KindLabels.Length;
                 case Ribbon.BarStyle: return BarStyle.Count;
+                case Ribbon.Target: return LinkSettings.TargetLabels.Length;
+                case Ribbon.Role: return LinkSettings.RoleLabels.Length;
                 default: return QuestionSpec.MaxChoices - QuestionSpec.MinChoices + 1;
             }
         }
@@ -278,6 +347,8 @@ namespace Keypoll.PowerPointAddIn
             {
                 case Ribbon.Kind: return QuestionSpec.KindLabels[index];
                 case Ribbon.BarStyle: return BarStyle.Labels[index];
+                case Ribbon.Target: return LinkSettings.TargetLabels[index];
+                case Ribbon.Role: return LinkSettings.RoleLabels[index];
                 default: return (index + QuestionSpec.MinChoices).ToString(CultureInfo.InvariantCulture);
             }
         }
@@ -288,6 +359,8 @@ namespace Keypoll.PowerPointAddIn
             {
                 case Ribbon.Kind: return (int)_kind;
                 case Ribbon.BarStyle: return _style - 1;
+                case Ribbon.Target: return LinkPipe.Settings.UseServer ? 1 : 0;
+                case Ribbon.Role: return LinkPipe.Settings.WatchOnly ? 1 : 0;
                 default: return _choices - QuestionSpec.MinChoices;
             }
         }
@@ -303,6 +376,17 @@ namespace Keypoll.PowerPointAddIn
                 case Ribbon.BarStyle:
                     _style = selectedIndex + 1;
                     Guard(ApplyStyleToSelectedSlide, true);
+                    break;
+                case Ribbon.Target:
+                case Ribbon.Role:
+                    var linkControl = ControlId(control);
+                    Guard(() =>
+                    {
+                        var next = LinkPipe.Settings.Copy();
+                        if (linkControl == Ribbon.Target) next.UseServer = selectedIndex == 1;
+                        else next.WatchOnly = selectedIndex == 1;
+                        ChangeLink(next);
+                    }, true);
                     break;
                 default:
                     _choices = selectedIndex + QuestionSpec.MinChoices;
@@ -512,15 +596,17 @@ namespace Keypoll.PowerPointAddIn
             var spec = ReadSpec(slide, out var problem);
             if (problem != null) throw new UserProblem(problem);
             if (spec == null) throw new UserProblem("このスライドは質問ではありません。先に「このスライドを質問にする」を押してください。");
+            if (WatchOnly) throw new UserProblem("この PC はバックアップ（見るだけ）です。受付を始めるときは、タブの「この PC の役目」を「メイン」に替えてください。");
             // 前の結果の棒が残っていれば消してから始める
             KeepBarColors(slide);
             ClearDrawn(slide);
-            var failure = StartVoting(spec);
+            var failure = StartVoting(spec, false);
             if (failure != null) throw new UserProblem(failure);
         }
 
         private void CloseFromButton()
         {
+            if (WatchOnly) throw new UserProblem("この PC はバックアップ（見るだけ）です。締め切るときは、タブの「この PC の役目」を「メイン」に替えてください。");
             var failure = CloseVoting(_activeId);
             if (failure != null) throw new UserProblem(failure);
             // 質問スライドを映している（選んでいる）なら、その上に結果を出す
@@ -543,11 +629,17 @@ namespace Keypoll.PowerPointAddIn
             if (problem == null && spec != null) ShowInPlace(slide, spec);
         }
 
-        /// <summary>受付を始める。うまくいかなければ理由を返す。</summary>
-        private string StartVoting(QuestionSpec spec)
+        /// <summary>
+        /// 受付を始める。うまくいかなければ理由を返す。
+        /// join が true なら、同じ質問がもう受付中のときはやり直さずにそのまま使う（送りのボタンで始めるとき）。
+        /// バックアップ（見るだけ）のときは、何も始めずに、メイン PC の受付を見るだけにする。
+        /// </summary>
+        private string StartVoting(QuestionSpec spec, bool join)
         {
             _generation++;
-            var reply = LinkPipe.Send(spec.ToStartJson());
+            StopFollowing();
+            if (WatchOnly) return StartWatching(spec);
+            var reply = LinkPipe.Send(spec.ToStartJson(join));
             if (!reply.Ok)
             {
                 _activeId = null;
@@ -573,7 +665,8 @@ namespace Keypoll.PowerPointAddIn
         {
             _generation++;
             _activeId = null;
-            var reply = LinkPipe.Send(QuestionSpec.CloseJson);
+            if (WatchOnly) return StopWatching(expectedId);
+            var reply = LinkPipe.Send(expectedId != null ? QuestionSpec.CloseJsonFor(expectedId) : QuestionSpec.CloseJson);
             StopTimerIfIdle();
             if (!reply.Ok)
             {
@@ -589,6 +682,82 @@ namespace Keypoll.PowerPointAddIn
             }
             SetDetail("締め切りました　" + Progress(reply));
             return null;
+        }
+
+        // ---- バックアップ（見るだけ）----
+
+        private string StartWatching(QuestionSpec spec)
+        {
+            var reply = LinkPipe.Send(QuestionSpec.StatusJson);
+            if (!reply.Ok)
+            {
+                _activeId = null;
+                SetDetail("サーバー PC につながっていません");
+                ShowBox("サーバー PC の返事なし", true);
+                StopTimerIfIdle();
+                return reply.Error.Length > 0 ? reply.Error : "サーバー PC の受信機アプリから返事がありません。";
+            }
+            _activeId = spec.Id;
+            _closedTallies.Remove(spec.Id);
+            ApplyReply(reply, _generation);
+            if (_timer != null) _timer.Start();
+            return null;
+        }
+
+        /// <summary>見るのをやめて、その質問の今の集計を覚える。メイン PC がまだ受付中でも、あるだけの集計を使う。</summary>
+        private string StopWatching(string questionId)
+        {
+            StopTimerIfIdle();
+            if (questionId == null) return null;
+            var reply = LinkPipe.Send(QuestionSpec.TallyJsonFor(questionId));
+            if (!reply.Ok)
+            {
+                SetDetail("この質問の集計を受け取れませんでした");
+                return reply.Error.Length > 0 ? reply.Error : "集計を受け取れませんでした。";
+            }
+            if (reply.HasTally) _closedTallies[reply.QuestionId] = reply;
+            SetDetail((reply.IsOpen ? "メイン PC は受付中　" : "メイン PC が締め切りました　") + Progress(reply));
+            return null;
+        }
+
+        /// <summary>出した結果を、メイン PC が締め切るまで描き直し続ける。</summary>
+        private void Follow(string questionId, Action redraw)
+        {
+            _followId = questionId;
+            _followRedraw = redraw;
+            if (_timer != null) _timer.Start();
+        }
+
+        private void StopFollowing()
+        {
+            _followId = null;
+            _followRedraw = null;
+        }
+
+        /// <summary>0.4 秒ごとの集計が届いたとき、描き直しが要るかを見る。</summary>
+        private void FollowWith(LinkReply status)
+        {
+            if (_followId == null || !status.Ok) return; // つながらない間は、前の結果を出したままにする
+            var reply = status;
+            if (!status.HasTally || status.QuestionId != _followId)
+            {
+                // メイン PC は次の質問に進んでいる。この質問の最後の集計を取りに行く
+                reply = LinkPipe.Send(QuestionSpec.TallyJsonFor(_followId));
+                if (!reply.Ok || !reply.HasTally) return;
+            }
+            var before = _closedTallies.TryGetValue(_followId, out var old) ? old : null;
+            var changed = before == null || before.Responded != reply.Responded || before.IsOpen != reply.IsOpen || !SameCounts(before.ChoiceCounts, reply.ChoiceCounts);
+            _closedTallies[_followId] = reply;
+            var redraw = _followRedraw;
+            if (!reply.IsOpen) StopFollowing();
+            if (changed && redraw != null) redraw();
+        }
+
+        private static bool SameCounts(int[] a, int[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (var i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         private static string Progress(LinkReply reply) =>
@@ -609,8 +778,9 @@ namespace Keypoll.PowerPointAddIn
                     var generation = _pollGeneration;
                     _poll = null;
                     ApplyReply(reply, generation);
+                    FollowWith(reply);
                 }
-                if (_activeId != null) BeginPoll();
+                if (_activeId != null || _followId != null) BeginPoll();
                 else StopTimerIfIdle();
             }
             finally
@@ -629,23 +799,24 @@ namespace Keypoll.PowerPointAddIn
 
         private void StopTimerIfIdle()
         {
-            if (_timer != null && _activeId == null && _poll == null) _timer.Stop();
+            if (_timer != null && _activeId == null && _followId == null && _poll == null) _timer.Stop();
         }
 
         /// <summary>受信機アプリの返事を、リボンと発表者画面の数字に映す。</summary>
         private void ApplyReply(LinkReply reply, int generation)
         {
+            var where = LinkPipe.Settings.UseServer ? "サーバー PC の受信機" : "受信機";
             if (!reply.Ok)
             {
                 SetStatus(reply.Error.Length > 0 ? reply.Error : "受信機アプリから返事がありません。");
             }
             else if (reply.DeviceConnected)
             {
-                SetStatus("受信機：接続中（キーパッド " + reply.KeypadCount.ToString(CultureInfo.InvariantCulture) + " 台）");
+                SetStatus(where + "：接続中（キーパッド " + reply.KeypadCount.ToString(CultureInfo.InvariantCulture) + " 台）");
             }
             else
             {
-                SetStatus("受信機：未接続（受信機アプリで確かめてください）");
+                SetStatus(where + "：未接続（受信機アプリで確かめてください）");
             }
 
             if (_activeId == null || generation != _generation) return;
@@ -654,6 +825,21 @@ namespace Keypoll.PowerPointAddIn
                 // 黙って古い数字を出し続けない
                 SetDetail("集計を受け取れていません");
                 ShowBox("受信機アプリの返事なし", true);
+                return;
+            }
+            if (WatchOnly)
+            {
+                // 見るだけ。メイン PC がまだ始めていない、もう締め切った、は問題ではない
+                if (!reply.HasTally || reply.QuestionId != _activeId)
+                {
+                    SetDetail("バックアップ：メイン PC の受付開始を待っています");
+                    ShowBox("メイン PC の開始待ち", false);
+                }
+                else
+                {
+                    SetDetail((reply.IsOpen ? "バックアップ：メイン PC が受付中　" : "バックアップ：メイン PC が締め切りました　") + Progress(reply));
+                    ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture), false);
+                }
                 return;
             }
             if (!reply.HasTally || reply.QuestionId != _activeId || !reply.IsOpen)
@@ -724,7 +910,7 @@ namespace Keypoll.PowerPointAddIn
                     }
                     KeepBarColors(slide);
                     ClearDrawn(slide);
-                    StartVoting(spec);
+                    StartVoting(spec, true);
                 }
                 else if (step == QuestionSpec.StepShow)
                 {
@@ -748,6 +934,8 @@ namespace Keypoll.PowerPointAddIn
             ClearDrawn(slide);
             if (DrawInPlace(slide, spec, tally)) SetDetail("結果を出しました　" + Progress(tally));
             else SetDetail("答えの行が足りないため、このスライドには棒を出せません");
+            // バックアップで、メイン PC がまだ締め切っていないときは、締め切るまで描き直す
+            if (tally.IsOpen && WatchOnly && _followId != spec.Id) Follow(spec.Id, () => ShowInPlace(slide, spec));
         }
 
         /// <summary>
@@ -820,6 +1008,7 @@ namespace Keypoll.PowerPointAddIn
             Guard(() =>
             {
                 _showRunning = false;
+                StopFollowing();
                 try
                 {
                     if (_activeId != null) CloseVoting(_activeId);
@@ -844,6 +1033,7 @@ namespace Keypoll.PowerPointAddIn
         /// <summary>スライドショーで場面が替わった。前の質問を締め切り、新しい場面に合わせて動く。</summary>
         private void EnterSlide(object slide)
         {
+            StopFollowing();
             if (_activeId != null) CloseVoting(_activeId);
             HideBox();
             if (slide == null) return;
@@ -860,7 +1050,7 @@ namespace Keypoll.PowerPointAddIn
                 if (Tag(slide, QuestionSpec.TagStep).Length == 0)
                 {
                     // 段取りの入っていない質問（前のバージョンで作った物）は、入ったらすぐ受付を始める
-                    StartVoting(spec); // うまくいかないときの知らせは StartVoting の中で出している
+                    StartVoting(spec, true); // うまくいかないときの知らせは StartVoting の中で出している
                     return;
                 }
                 // ボタンで受付を始める質問。このスライドショーで締め切った結果があれば出し直し、
@@ -889,13 +1079,19 @@ namespace Keypoll.PowerPointAddIn
             var height = (float)presentation.PageSetup.SlideHeight;
 
             string problem = null;
-            if (!_closedTallies.TryGetValue(questionId, out var tally))
+            // バックアップでは、手元の集計はメイン PC が締め切る前の物かもしれないので、毎回取り直す
+            var following = _followId == questionId;
+            if (!_closedTallies.TryGetValue(questionId, out var tally) || (WatchOnly && !following))
             {
-                var reply = LinkPipe.Send(QuestionSpec.TallyJson);
-                if (!reply.Ok) problem = "集計を受け取れませんでした。" + reply.Error;
-                else if (!reply.HasTally || reply.QuestionId != questionId) problem = "この質問は、まだ受け付けていません。";
-                else tally = reply;
+                var reply = LinkPipe.Send(QuestionSpec.TallyJsonFor(questionId));
+                if (reply.Ok && reply.HasTally && reply.QuestionId == questionId)
+                {
+                    tally = reply;
+                    if (WatchOnly) _closedTallies[questionId] = reply;
+                }
+                else if (tally == null) problem = reply.Ok ? "この質問は、まだ受け付けていません。" : "集計を受け取れませんでした。" + reply.Error;
             }
+            if (problem == null && tally.IsOpen && WatchOnly && !following) Follow(questionId, () => DrawResult(slide, questionId));
             object question = null;
             var spec = problem == null ? FindQuestion((object)presentation, questionId, out question, out problem) : null;
             if (problem == null && spec == null) problem = "元の質問スライドが見つかりません。";

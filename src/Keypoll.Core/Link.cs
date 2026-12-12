@@ -12,6 +12,13 @@ public sealed record LinkRequest
     public required string Type { get; init; }
     /// <summary>start のときの質問。</summary>
     public Question? Question { get; init; }
+    /// <summary>
+    /// close と tally で、どの質問のことかを伝える（無ければ「今の質問」）。
+    /// 2台の PC から使うとき、遅れて届いた締切が別の質問を閉じてしまわないようにする。
+    /// </summary>
+    public string? QuestionId { get; init; }
+    /// <summary>start で、同じ質問がもう受付中なら、やり直さずにそのまま使う。2台の PC が同じ質問で送りのボタンを押したとき用。</summary>
+    public bool? Join { get; init; }
 }
 
 /// <summary>受信機アプリからの返事。</summary>
@@ -240,6 +247,8 @@ public sealed class PollHost
                 case "start":
                     if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
                     var question = request.Question!;
+                    if (request.Join == true && _current is { IsOpen: true } open && open.Question.Id == question.Id)
+                        return new LinkResponse { Ok = true, Tally = open.Tally() };
                     try
                     {
                         _startVoting?.Invoke(question);
@@ -256,10 +265,24 @@ public sealed class PollHost
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "close":
                     if (_current is null) return LinkResponse.Fail("受付中の質問がありません。");
+                    if (request.QuestionId is { } closing && _current.Question.Id != closing)
+                    {
+                        // 今は別の質問を受け付けている。頼まれた質問はもう閉じているので、その集計だけ返す
+                        return _history.LastOrDefault(r => r.Question.Id == closing) is { } earlier
+                            ? new LinkResponse { Ok = true, Tally = earlier.Tally() }
+                            : LinkResponse.Fail("この質問は、まだ受け付けていません。");
+                    }
+                    if (!_current.IsOpen) return new LinkResponse { Ok = true, Tally = _current.Tally() };
                     _stopVoting?.Invoke();
                     _current.Close(_now());
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "tally":
+                    if (request.QuestionId is { } wanted)
+                    {
+                        return _history.LastOrDefault(r => r.Question.Id == wanted) is { } found
+                            ? new LinkResponse { Ok = true, Tally = found.Tally() }
+                            : LinkResponse.Fail("この質問は、まだ受け付けていません。");
+                    }
                     return _current is null ? LinkResponse.Fail("まだ質問を始めていません。") : new LinkResponse { Ok = true, Tally = _current.Tally() };
                 default:
                     return LinkResponse.Fail("知らない種類の頼みごとです。");

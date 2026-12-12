@@ -19,6 +19,8 @@ namespace Keypoll.PowerPointAddIn
         int GetSelectedItemIndex(object control);
         void OnDropDown(object control, string selectedId, int selectedIndex);
         void OnButton(object control);
+        string GetText(object control);
+        void OnEditChange(object control, string text);
     }
 
     internal static class Ribbon
@@ -35,9 +37,13 @@ namespace Keypoll.PowerPointAddIn
         public const string BarStyle = "barStyle";
         public const string Open = "open";
         public const string Close = "close";
+        public const string Target = "target";
+        public const string ServerAddress = "serverAddress";
+        public const string ServerKey = "serverKey";
+        public const string Role = "role";
 
         /// <summary>
-        /// タブ「keypoll」。左から、受信機アプリの状態、準備で使う物、本番で使う物の順。
+        /// タブ「keypoll」。左から、受信機アプリの状態、準備で使う物、本番で使う物、つなぐ先の順。
         /// 1つのグループの中は、上から3つずつ縦に並ぶ。
         /// </summary>
         public const string Xml =
@@ -64,6 +70,12 @@ namespace Keypoll.PowerPointAddIn
         <group id=""runGroup"" label=""本番"">
           <button id=""open"" label=""受付開始"" onAction=""OnButton"" />
           <button id=""close"" label=""締切"" onAction=""OnButton"" />
+        </group>
+        <group id=""linkGroup"" label=""つなぐ先"">
+          <dropDown id=""target"" label=""受信機アプリ"" sizeString=""ＷＷＷＷＷＷＷＷＷ"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
+          <editBox id=""serverAddress"" label=""アドレス"" sizeString=""000.000.000.000:00000"" maxLength=""100"" getEnabled=""GetEnabled"" getText=""GetText"" onChange=""OnEditChange"" />
+          <editBox id=""serverKey"" label=""合言葉"" sizeString=""000.000.000.000:00000"" maxLength=""64"" getEnabled=""GetEnabled"" getText=""GetText"" onChange=""OnEditChange"" />
+          <dropDown id=""role"" label=""この PC の役目"" sizeString=""ＷＷＷＷＷＷＷＷＷＷＷ"" getEnabled=""GetEnabled"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
         </group>
       </tab>
     </tabs>

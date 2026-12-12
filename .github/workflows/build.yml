@@ -236,4 +236,4 @@ jobs:
           gh release create "v$VERSION" keypoll-*-win-x86.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "keypoll バージョン $VERSION" \
-            --notes "実機の受信機につなぐ部分を作ったバージョンです。LAN 接続を通信部品の定義に合わせて直し、実機での投票の受け取り（選ぶ質問、数字入力、出席確認）を足しました。どちらも実機では一度も動かしていません。PowerPoint 用アドインはバージョン 0.6.0 と同じです。練習モード（架空のデータ）でも動きます。本物の PowerPoint での動作と、実機の受信機との通信は未確認です。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"
+            --notes "サーバー PC・メイン PC・バックアップ PC の3台で使えるようにしたバージョンです。受信機アプリの「設定」で「LAN の窓口を開く」と、ほかの PC の PowerPoint のアドイン（タブの「つなぐ先」）からつなげます。バックアップ PC は見るだけで、メイン PC の回答数と結果を映します。PC をまたいだ LAN、本物の PowerPoint、実機の受信機では、まだ確かめていません。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"

@@ -19,6 +19,11 @@ public sealed record AppSettings
     public int ConnectionMode { get; init; } = ReceiverConnection.Usb;
     /// <summary>LAN でつなぐときの受信機のアドレス。</summary>
     public string NetworkAddress { get; init; } = "";
+    /// <summary>true のとき、LAN のほかの PC（メイン、バックアップ）のアドインからの頼みごとを受ける。</summary>
+    public bool LanEnabled { get; init; }
+    public int LanPort { get; init; } = LanLink.DefaultPort;
+    /// <summary>ほかの PC のアドインに入れてもらう合言葉。</summary>
+    public string LanKey { get; init; } = "";
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "keypoll");
@@ -33,6 +38,7 @@ public sealed record AppSettings
         if (BatteryWarnVolts is < 0.5 or > 5 || BatteryStopVolts is < 0.5 or > 5) return "電池の電圧は 0.5 から 5 の間で入れてください。";
         if (ConnectionMode is not (ReceiverConnection.Usb or ReceiverConnection.Network)) return "受信機とのつなぎ方は、USB か LAN を選んでください。";
         if (ConnectionMode == ReceiverConnection.Network && !Practice && ReceiverConnection.ValidateAddress(NetworkAddress) is { } addressProblem) return addressProblem;
+        if (LanEnabled && (LanLink.ValidatePort(LanPort) ?? LanLink.ValidateKey(LanKey)) is { } lanProblem) return lanProblem;
         if (BatteryStopVolts > BatteryWarnVolts) return "「使えない」の電圧は「注意」の電圧以下にしてください。";
         return null;
     }

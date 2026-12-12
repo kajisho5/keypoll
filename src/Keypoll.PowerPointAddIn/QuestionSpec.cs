@@ -107,21 +107,29 @@ namespace Keypoll.PowerPointAddIn
         public string Describe() =>
             HasChoices ? KindLabels[(int)Kind] + "・" + Choices.ToString(CultureInfo.InvariantCulture) + "択" : KindLabels[(int)Kind];
 
-        /// <summary>受信機アプリへ送る「受付開始」の1行。</summary>
-        public string ToStartJson()
+        /// <summary>受信機アプリへ送る「受付開始」の1行。join が true なら、同じ質問がもう受付中のときはやり直さない。</summary>
+        public string ToStartJson(bool join = false)
         {
             var json = new StringBuilder(160);
             json.Append("{\"type\":\"start\",\"question\":{\"id\":").Append(Quote(Id));
             json.Append(",\"kind\":").Append(Quote(KindWord));
             json.Append(",\"choiceCount\":").Append(Choices.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"maxSelections\":").Append(Max.ToString(CultureInfo.InvariantCulture));
-            json.Append("}}");
+            json.Append('}');
+            if (join) json.Append(",\"join\":true");
+            json.Append('}');
             return json.ToString();
         }
 
         public const string StatusJson = "{\"type\":\"status\"}";
         public const string CloseJson = "{\"type\":\"close\"}";
         public const string TallyJson = "{\"type\":\"tally\"}";
+
+        /// <summary>質問を名指しした「締切」。今は別の質問を受け付けているなら、何も閉じずにその質問の集計だけが返る。</summary>
+        public static string CloseJsonFor(string questionId) => "{\"type\":\"close\",\"questionId\":" + Quote(questionId) + "}";
+
+        /// <summary>質問を名指しした「集計」。</summary>
+        public static string TallyJsonFor(string questionId) => "{\"type\":\"tally\",\"questionId\":" + Quote(questionId) + "}";
 
         /// <summary>JSON の文字列にする。タグは利用者が書き換えられるので、どんな文字が来ても壊れない形にする。</summary>
         internal static string Quote(string text)
