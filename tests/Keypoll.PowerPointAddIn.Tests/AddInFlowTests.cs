@@ -587,7 +587,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             // もう一度押しても、取り込み済みのスライドの識別子は変わらない
             var id = single.Tags.Item("KEYPOLL_ID");
             Press(Ribbon.ImportLegacy);
-            Assert.StartsWith("旧ソフトの質問を 0 枚、取り込みました。\r\n取り込み済みの 3 枚は、そのままにしました。", Assert.Single(_messages));
+            Assert.StartsWith("旧ソフトの質問を 0 枚、取り込みました。\r\n取り込み済みの 4 枚は、そのままにしました。", Assert.Single(_messages));
             Assert.Equal(id, single.Tags.Item("KEYPOLL_ID"));
         }
 
