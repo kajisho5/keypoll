@@ -81,7 +81,9 @@ jobs:
           $clsid = "HKCU\Software\Classes\CLSID\{BA85E24B-57F9-4D64-AE12-FCC956055071}"
           $addin = "HKCU:\Software\Microsoft\Office\PowerPoint\Addins\Keypoll.PowerPointAddIn"
           $hosts = @("$env:WINDIR\System32\cscript.exe", "$env:WINDIR\SysWOW64\cscript.exe")
-          $vbs = Join-Path $env:RUNNER_TEMP "addin-check.vbs"
+          # ふつうの権限からも読み書きできるよう、利用者の一時フォルダを使う
+          $work = Join-Path $env:LOCALAPPDATA "Temp"
+          $vbs = Join-Path $work "keypoll-addin-check.vbs"
           @(
             'On Error Resume Next',
             'Set addIn = CreateObject("Keypoll.PowerPointAddIn")',
@@ -101,9 +103,10 @@ jobs:
           # 終了コードは当てにせず、最後まで進んだときだけ出る1行で判定する
           whoami /groups | Select-String "Mandatory Label" | Write-Host
           function Test-AddIn([string]$scriptHost) {
-            $result = Join-Path $env:RUNNER_TEMP "addin-check.txt"
+            $result = Join-Path $work "keypoll-addin-check.txt"
             Remove-Item $result -ErrorAction SilentlyContinue
-            runas /trustlevel:0x20000 "cmd /c `"$scriptHost`" //nologo `"$vbs`" > `"$result`" 2>&1 & echo done >> `"$result`""
+            $started = (runas /trustlevel:0x20000 "cmd /c $scriptHost //nologo $vbs > $result 2>&1 & echo done >> $result" 2>&1 | Out-String)
+            Write-Host "runas : $($started.Trim())"
             for ($i = 0; $i -lt 60 -and -not ((Test-Path $result) -and (Get-Content $result -Raw) -match "done"); $i++) { Start-Sleep -Milliseconds 500 }
             if (-not (Test-Path $result)) { throw "ふつうの権限での呼び出しを始められませんでした: $scriptHost" }
             $out = Get-Content $result -Raw
