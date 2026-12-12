@@ -86,19 +86,27 @@ jobs:
             'On Error Resume Next',
             'Set addIn = CreateObject("Keypoll.PowerPointAddIn")',
             'If Err.Number <> 0 Then',
-            '  WScript.Echo "create failed: " & Err.Description',
+            '  WScript.Echo "create failed: 0x" & Hex(Err.Number) & " " & Err.Description',
             '  WScript.Quit 2',
             'End If',
             'xml = addIn.GetCustomUI("Microsoft.PowerPoint.Presentation")',
             'If Err.Number <> 0 Then',
-            '  WScript.Echo "call failed: " & Err.Description',
+            '  WScript.Echo "call failed: 0x" & Hex(Err.Number) & " " & Err.Description',
             '  WScript.Quit 3',
             'End If',
             'If InStr(xml, "keypollTab") > 0 Then WScript.Echo "ribbon ok: " & Len(xml) & " chars"'
           ) | Set-Content -Encoding ascii $vbs
+          # 自動ビルドの環境は管理者の権限で動いていて、Windows は管理者の権限のソフトには利用者ごとの登録を使わせない。
+          # PowerPoint はふつうの権限で動くので、同じくふつうの権限に落として呼び出す。
           # 終了コードは当てにせず、最後まで進んだときだけ出る1行で判定する
+          whoami /groups | Select-String "Mandatory Label" | Write-Host
           function Test-AddIn([string]$scriptHost) {
-            $out = (& $scriptHost //nologo $vbs 2>&1 | Out-String)
+            $result = Join-Path $env:RUNNER_TEMP "addin-check.txt"
+            Remove-Item $result -ErrorAction SilentlyContinue
+            runas /trustlevel:0x20000 "cmd /c `"$scriptHost`" //nologo `"$vbs`" > `"$result`" 2>&1 & echo done >> `"$result`""
+            for ($i = 0; $i -lt 60 -and -not ((Test-Path $result) -and (Get-Content $result -Raw) -match "done"); $i++) { Start-Sleep -Milliseconds 500 }
+            if (-not (Test-Path $result)) { throw "ふつうの権限での呼び出しを始められませんでした: $scriptHost" }
+            $out = Get-Content $result -Raw
             Write-Host "$scriptHost : $($out.Trim())"
             return $out -match "ribbon ok: \d+ chars"
           }
