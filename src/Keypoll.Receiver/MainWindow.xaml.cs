@@ -69,6 +69,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void WriteVendorReport_Click(object sender, RoutedEventArgs e)
+    {
+        Cursor = System.Windows.Input.Cursors.Wait;
+        try
+        {
+            if (_vm.WriteVendorReport() is not null) OpenLogFolder_Click(sender, e);
+        }
+        finally
+        {
+            Cursor = null;
+        }
+    }
+
     private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
     {
         try

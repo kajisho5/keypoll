@@ -172,6 +172,28 @@ jobs:
           }
           $global:LASTEXITCODE = 0
 
+      # 通信部品の調べ書き。メーカーの部品は無いので、Windows に入っている部品（スクリプト用の部品）の定義を読んで確かめる
+      - name: 部品の機能の定義を書き出せることを確かめる
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "vendor-report"
+          New-Item -ItemType Directory -Force "$dir\sub" | Out-Null
+          Set-Content -Encoding utf8 "$dir\sub\Sample.ini" "[Base]`nMode=2`nName=架空の設定"
+          $out = Join-Path $dir "report.txt"
+          $err = Join-Path $dir "err.txt"
+          $p = Start-Process -FilePath out\keypoll.exe -ArgumentList @("--vendor-report", "`"$dir`"", "`"$env:WINDIR\SysWOW64\scrrun.dll`"", "`"$out`"") -PassThru -Wait -RedirectStandardError $err
+          if ($p.ExitCode -ne 0) { throw "調べ書きを書き出せませんでした: $(Get-Content $err -Raw)" }
+          $text = Get-Content $out -Raw -Encoding utf8
+          Write-Host ($text.Substring(0, [Math]::Min(3000, $text.Length)))
+          foreach ($want in @("ライブラリ Scripting", "[TKIND_COCLASS] FileSystemObject", "OpenTextFile(", "ForReading = 1", "番号=", "sub\Sample.ini", "Mode=2", "架空の設定")) {
+            if (-not $text.Contains($want)) { throw "調べ書きに「$want」がありません" }
+          }
+          # 定義を持たないファイルを渡したら、分かる言葉で失敗する
+          $p = Start-Process -FilePath out\keypoll.exe -ArgumentList @("--vendor-report", "`"$dir`"", "`"$dir\sub\Sample.ini`"", "`"$dir\none.txt`"") -PassThru -Wait -RedirectStandardError $err
+          if ($p.ExitCode -ne 1) { throw "定義の無いファイルで、失敗になりませんでした（終了コード $($p.ExitCode)）" }
+          if (Test-Path "$dir\none.txt") { throw "失敗したのに、調べ書きが書かれています" }
+          $global:LASTEXITCODE = 0
+
       - name: 配布用にまとめる
         shell: pwsh
         run: |
@@ -214,4 +236,4 @@ jobs:
           gh release create "v$VERSION" keypoll-*-win-x86.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "keypoll バージョン $VERSION" \
-            --notes "質問スライドの上にそのまま結果を出すバージョンです（スライドショーで送りのボタンを1回押すと受付開始、もう1回押すと締切と結果表示。答えの下に色違いの棒、棒の右に赤い割合。棒のデザインは15種類、色は棒ごとに変えられます）。受信機アプリの「設定」→「PowerPoint にアドインを入れる」で入ります。練習モード（架空のデータ）で動きます。本物の PowerPoint での動作と、実機の受信機との通信は未確認です。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"
+            --notes "実機につなぐための調べ物を足したバージョンです（受信機アプリの「設定」に「通信部品の調べ書きを書き出す」と、受信機との LAN 接続のお試し）。実機での投票の受け取りは、まだありません。PowerPoint 用アドインはバージョン 0.6.0 と同じです（スライドショーで送りのボタンを1回押すと受付開始、もう1回押すと締切と結果表示）。受信機アプリの「設定」→「PowerPoint にアドインを入れる」で入ります。練習モード（架空のデータ）で動きます。本物の PowerPoint での動作と、実機の受信機との通信は未確認です。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"

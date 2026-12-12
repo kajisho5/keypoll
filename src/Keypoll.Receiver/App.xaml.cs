@@ -28,6 +28,14 @@ public partial class App : Application
             return;
         }
 
+        // 部品の機能の定義を書き出して終わる（自動ビルドの中の確認で使う。ふだんは「設定」のボタンから行う）
+        var reportAt = Array.IndexOf(e.Args, "--vendor-report");
+        if (reportAt >= 0)
+        {
+            Shutdown(RunVendorReport(e.Args.Skip(reportAt + 1).ToArray()));
+            return;
+        }
+
         var (settings, notice) = AppSettings.Load();
         var mainVm = new MainViewModel(settings, notice, Dispatcher);
         mainVm.LoadSavedRoster();
@@ -65,6 +73,26 @@ public partial class App : Application
         catch (Exception ex) when (AddInInstaller.IsExpected(ex))
         {
             Console.Error.WriteLine(AddInInstaller.Describe(ex));
+            return 1;
+        }
+    }
+
+    /// <summary>引数は「フォルダ」「定義を読む部品」「書き出し先」の順。</summary>
+    private static int RunVendorReport(string[] args)
+    {
+        if (args.Length != 3)
+        {
+            Console.Error.WriteLine("使い方：keypoll.exe --vendor-report フォルダ 部品のファイル 書き出し先");
+            return 2;
+        }
+        try
+        {
+            VendorReport.Write(args[0], args[1], args[2]);
+            return 0;
+        }
+        catch (Exception ex) when (VendorReport.IsExpected(ex))
+        {
+            Console.Error.WriteLine(ex.Message);
             return 1;
         }
     }

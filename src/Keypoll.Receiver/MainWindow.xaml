@@ -219,6 +219,18 @@
                         <TextBlock Style="{StaticResource Caption}" Text="受信機の番号（1〜32）" Margin="0,0,0,4" />
                         <TextBox Style="{StaticResource Field}" Text="{Binding BaseIdInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
                     </StackPanel>
+                    <StackPanel Margin="0,0,24,8">
+                        <TextBlock Style="{StaticResource Caption}" Text="受信機とのつなぎ方" Margin="0,0,0,4" />
+                        <StackPanel Orientation="Horizontal" MinHeight="36">
+                            <RadioButton Content="USB" IsChecked="{Binding UsbInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                            <RadioButton Content="LAN（お試し）" IsChecked="{Binding NetworkInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,24,8">
+                        <TextBlock Style="{StaticResource Caption}" Text="受信機のアドレス（LAN のとき。旧ソフトに入れていた値）" Margin="0,0,0,4" />
+                        <TextBox Style="{StaticResource Field}" Width="220" MaxLength="100" IsEnabled="{Binding NetworkInput}"
+                                 Text="{Binding AddressInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
+                    </StackPanel>
                 </WrapPanel>
                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,4" Text="{Binding VendorText}" />
                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
@@ -227,8 +239,11 @@
                     <Button Style="{StaticResource PrimaryKey}" Content="この設定にする" Command="{Binding ApplySettingsCommand}" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="やめる" Command="{Binding ToggleSettingsCommand}" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="旧ソフトのインストーラーから通信部品を取り込む" Click="ImportVendor_Click" Margin="0,0,6,0" />
+                    <Button Style="{StaticResource Key}" Content="通信部品の調べ書きを書き出す" Click="WriteVendorReport_Click" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="記録ファイルの場所を開く" Click="OpenLogFolder_Click" />
                 </StackPanel>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" Text="{Binding ReportText}"
+                           Visibility="{Binding HasReportText, Converter={StaticResource Show}}" />
                 <!-- パワポ用アドイン -->
                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
                     <StackPanel>
