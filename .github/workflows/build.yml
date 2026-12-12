@@ -70,6 +70,13 @@ jobs:
           KEYPOLL_EXE: ${{ github.workspace }}\out\keypoll.exe
         run: dotnet test tests/Keypoll.PowerPointAddIn.Tests -c Release
 
+      # 受信機アプリが途中で落ちたときは、その記録を出す
+      - name: 受信機アプリの記録を出す（失敗したとき）
+        if: failure()
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA "keypoll\logs\error.txt"
+          if (Test-Path $log) { Get-Content $log -Encoding UTF8 } else { Write-Host "error.txt はありません: $log" }
+
       # PowerPoint と同じ探し方（名前から部品を探して読み込む）で、64ビットと32ビットの両方から呼べることを確かめる
       - name: アドインを入れる・外すを確かめる
         shell: pwsh
