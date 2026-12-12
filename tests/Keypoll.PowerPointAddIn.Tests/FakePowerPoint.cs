@@ -269,7 +269,14 @@ namespace Keypoll.PowerPointAddIn.Tests
             return body;
         }
 
-        internal void Remove(FakeShape shape) => _list.Remove(shape);
+        /// <summary>図形を消すと、付けたアニメーションも消える（PowerPoint と同じ）。</summary>
+        internal System.Action<FakeShape> Removed;
+
+        internal void Remove(FakeShape shape)
+        {
+            _list.Remove(shape);
+            Removed?.Invoke(shape);
+        }
 
         private int _nextName;
 
@@ -285,6 +292,7 @@ namespace Keypoll.PowerPointAddIn.Tests
     {
         internal FakeSlide(FakePresentation parent)
         {
+            Shapes.Removed = gone => TimeLine.MainSequence.Effects.RemoveAll(e => e.Shape == gone);
             Parent = parent;
         }
 

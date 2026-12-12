@@ -39,6 +39,7 @@ namespace Keypoll.PowerPointAddIn
         /// </summary>
         public const string TagStep = "KEYPOLL_STEP";
         public const string StepStart = "start";
+        public const string StepClose = "close";
         public const string StepShow = "show";
         /// <summary>結果スライドの、棒のデザインの番号。質問スライドの上に結果を出すときは、質問スライドにも付ける。</summary>
         public const string TagStyle = "KEYPOLL_STYLE";
