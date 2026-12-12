@@ -27,6 +27,7 @@
     <Compile Include="..\..\src\Keypoll.PowerPointAddIn\Ribbon.cs" Link="AddIn\Ribbon.cs" />
     <Compile Include="..\..\src\Keypoll.PowerPointAddIn\LinkSettings.cs" Link="AddIn\LinkSettings.cs" />
     <Compile Include="..\..\src\Keypoll.PowerPointAddIn\ReceiverLauncher.cs" Link="AddIn\ReceiverLauncher.cs" />
+    <Compile Include="..\..\src\Keypoll.PowerPointAddIn\LegacyImport.cs" Link="AddIn\LegacyImport.cs" />
   </ItemGroup>
 
   <ItemGroup>

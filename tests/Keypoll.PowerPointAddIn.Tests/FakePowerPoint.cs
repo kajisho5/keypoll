@@ -200,6 +200,7 @@ namespace Keypoll.PowerPointAddIn.Tests
         public FakeShadow Shadow { get; } = new FakeShadow();
         public FakeAdjustments Adjustments { get; } = new FakeAdjustments();
         public string Name { get; internal set; } = "";
+        public int Visible { get; set; } = -1;
         /// <summary>テスト用：本文の段落の間隔（ポイント）。</summary>
         internal float LinePitch = 60f;
         public int HasTextFrame => -1;
@@ -233,6 +234,15 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         internal FakeShape AddUserShape() => Keep(new FakeShape(this, "user", 0, 0, 10, 10));
+
+        /// <summary>旧ソフトが置いた図形（名前で見分ける）。</summary>
+        internal FakeShape AddNamed(string name, string text)
+        {
+            var shape = Keep(new FakeShape(this, "legacy", 600, 0, 110, 50));
+            shape.Name = name;
+            shape.TextFrame.TextRange.Text = text;
+            return shape;
+        }
 
         /// <summary>利用者が書いた本文（箇条書き）。</summary>
         internal FakeShape AddBody(string text)
@@ -328,6 +338,8 @@ namespace Keypoll.PowerPointAddIn.Tests
     {
         public FakeView View { get; } = new FakeView();
         public int HWND => 0;
+        /// <summary>この窓が映しているプレゼンテーション。</summary>
+        public FakePresentation Presentation { get; set; }
     }
 
     public sealed class FakeWindows

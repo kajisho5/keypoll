@@ -77,6 +77,8 @@ namespace Keypoll.PowerPointAddIn
         public static string TimeLimitLabel(int seconds) =>
             seconds == 0 ? "なし" : seconds.ToString(CultureInfo.InvariantCulture) + " 秒";
 
+        public static string WordOf(SpecKind kind) => KindWords[(int)kind];
+
         public bool HasChoices => Kind == SpecKind.SingleChoice || Kind == SpecKind.MultiChoice;
         public string KindWord => KindWords[(int)Kind];
 
