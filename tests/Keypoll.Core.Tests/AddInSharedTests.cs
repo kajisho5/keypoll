@@ -232,6 +232,42 @@ public class BarLayoutTests
     }
 
     [Fact]
+    public void 質問スライドの上では_答えの行のすき間に棒を置く()
+    {
+        // 文字の大きさ 24、行の間隔 60 で4行。右の端は 880
+        var lines = Enumerable.Range(0, 4).Select(i => new AnswerLine(100f, 200f + 60f * i, 28.8f, 24f)).ToList();
+        var rows = BarLayout.InPlace(lines, 880f, [40, 40, 20, 0], 100, false);
+
+        Assert.Equal(4, rows.Count);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(100f, rows[i].Bar.Left);
+            Assert.True(rows[i].Bar.Top >= lines[i].Top + 28.8f - 0.01f, "棒が答えの文字に重なっています");
+            Assert.True(rows[i].Bar.Bottom <= lines[i].Top + 60f + 0.01f, "棒が次の行に重なっています");
+            Assert.True(rows[i].PercentBox.Left >= rows[i].Bar.Right);
+            Assert.True(rows[i].PercentBox.Right <= 880.01f);
+            Assert.Equal(19.2f, rows[i].PercentFontSize, 2);
+        }
+        Assert.Equal(rows[0].Bar.Width, rows[1].Bar.Width);
+        Assert.Equal(rows[0].Bar.Width / 2, rows[2].Bar.Width, 1);
+        Assert.True(rows[3].Empty);
+        Assert.Equal(["40%", "40%", "20%", "0%"], rows.Select(r => r.PercentText));
+        // いちばん下の行も、上と同じ高さの棒になる
+        Assert.Equal(rows[2].Bar.Height, rows[3].Bar.Height);
+    }
+
+    [Fact]
+    public void 行が詰まっていても_細い棒を置く()
+    {
+        var lines = Enumerable.Range(0, 3).Select(i => new AnswerLine(100f, 200f + 30f * i, 28.8f, 24f)).ToList();
+        var rows = BarLayout.InPlace(lines, 880f, [1, 2, 3], 6, true);
+
+        Assert.All(rows, r => Assert.Equal(4f, r.Bar.Height));
+        Assert.All(rows, r => Assert.Equal(BarLayout.SamplePercent, r.PercentText));
+        Assert.Throws<ArgumentException>(() => BarLayout.InPlace(lines, 880f, [1, 2], 3, false));
+    }
+
+    [Fact]
     public void 数字は余計な0を付けない()
     {
         Assert.Equal("40", BarLayout.Number(40));
@@ -243,9 +279,11 @@ public class BarLayoutTests
 public class BarStyleTests
 {
     [Fact]
-    public void デザインは14種類で名前が重ならない()
+    public void デザインは15種類で名前が重ならない()
     {
-        Assert.Equal(14, BarStyle.Count);
+        Assert.Equal(15, BarStyle.Count);
+        Assert.Equal(BarStyle.ColorfulSolid, BarStyle.Default);
+        Assert.Equal("答えごとに色・立体", BarStyle.Labels[BarStyle.ColorfulSolid - 1]);
         Assert.Equal(BarStyle.Count, BarStyle.Labels.Distinct().Count());
         Assert.Equal("角ばり・単色", BarStyle.Labels[BarStyle.Square - 1]);
         Assert.Equal("細い線", BarStyle.Labels[BarStyle.ThinLine - 1]);
@@ -254,10 +292,11 @@ public class BarStyleTests
     [Theory]
     [InlineData("1", 1)]
     [InlineData("14", 14)]
-    [InlineData("", 1)]
-    [InlineData("0", 1)]
-    [InlineData("15", 1)]
-    [InlineData("abc", 1)]
+    [InlineData("15", 15)]
+    [InlineData("", 15)]
+    [InlineData("0", 15)]
+    [InlineData("16", 15)]
+    [InlineData("abc", 15)]
     public void タグが読めなければ標準のデザインにする(string tag, int expected)
     {
         Assert.Equal(expected, BarStyle.FromTag(tag));
@@ -279,6 +318,8 @@ public class BarStyleTests
     [Fact]
     public void 答えごとに色のデザインだけ_10色を使い分ける()
     {
+        var bright = Enumerable.Range(0, 10).Select(i => BarColor.DefaultFor(BarStyle.ColorfulSolid, i)).ToList();
+        Assert.Equal(10, bright.Distinct().Count());
         var colors = Enumerable.Range(0, 10).Select(i => BarColor.DefaultFor(BarStyle.ColorfulRound, i)).ToList();
         Assert.Equal(10, colors.Distinct().Count());
         Assert.All(Enumerable.Range(0, 10), i => Assert.Equal(BarColor.Blue, BarColor.DefaultFor(BarStyle.Square, i)));

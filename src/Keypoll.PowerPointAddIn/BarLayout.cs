@@ -32,6 +32,22 @@ namespace Keypoll.PowerPointAddIn
         public bool Empty;
         public Box PercentBox;
         public string PercentText;
+        /// <summary>割合の文字の大きさ（質問スライドの上に出すときだけ使う）。</summary>
+        public float PercentFontSize;
+    }
+
+    /// <summary>質問スライドに書いてある、答えの1行の場所。</summary>
+    internal struct AnswerLine
+    {
+        public float Left, Top, Height, FontSize;
+
+        public AnswerLine(float left, float top, float height, float fontSize)
+        {
+            Left = left;
+            Top = top;
+            Height = height;
+            FontSize = fontSize;
+        }
     }
 
     /// <summary>
@@ -130,6 +146,53 @@ namespace Keypoll.PowerPointAddIn
                     // 棒と同じ高さの枠に、上下の中央で置く
                     PercentBox = new Box(bar.Right + gap, barTop, percentWidth, barHeight),
                     PercentText = sample ? SamplePercent : Percent(count, responded),
+                });
+            }
+            return items;
+        }
+
+        /// <summary>
+        /// 質問スライドの上に、そのまま結果を出すときの置き場所。答えの行のすぐ下（次の行とのすき間）に棒を置く。
+        /// 答えは1行ずつ書いてある前提で、行の高さは文字の大きさから見積もる。
+        /// </summary>
+        /// <param name="lines">答えの行の場所。上から順。</param>
+        /// <param name="rightLimit">棒と割合を置いてよい右の端。</param>
+        public static List<RowItem> InPlace(IList<AnswerLine> lines, float rightLimit, int[] counts, int responded, bool sample)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (counts == null) throw new ArgumentNullException(nameof(counts));
+            if (lines.Count != counts.Length) throw new ArgumentException("答えの行の数と、票数の数が合いません。");
+            var items = new List<RowItem>(counts.Length);
+
+            var top = 0;
+            foreach (var count in counts) top = Math.Max(top, count);
+
+            var gapBelow = 0f;
+            for (var i = 0; i < counts.Length; i++)
+            {
+                var line = lines[i];
+                var textHeight = Math.Min(line.Height, line.FontSize * 1.25f);
+                // 次の行とのすき間。いちばん下の行は、上の行と同じすき間があるものとして置く
+                if (i + 1 < lines.Count) gapBelow = Math.Max(0f, lines[i + 1].Top - (line.Top + textHeight));
+                else if (lines.Count == 1) gapBelow = line.FontSize * 0.8f;
+                var barHeight = Math.Max(4f, Math.Min(gapBelow * 0.7f, line.FontSize * 0.8f));
+                var barTop = line.Top + textHeight + Math.Max(0f, (gapBelow - barHeight) / 2f);
+
+                var percentFont = line.FontSize * 0.8f;
+                var percentWidth = percentFont * 3.2f;
+                var gap = percentFont * 0.4f;
+                var barMax = Math.Max(20f, rightLimit - line.Left - percentWidth - gap);
+                var count = Math.Max(0, counts[i]);
+                var empty = top == 0 || count == 0;
+                var width = empty ? EmptyBarWidth : Math.Max(EmptyBarWidth, barMax * count / top);
+                var bar = new Box(line.Left, barTop, width, barHeight);
+                items.Add(new RowItem
+                {
+                    Bar = bar,
+                    Empty = empty,
+                    PercentBox = new Box(bar.Right + gap, barTop, percentWidth, barHeight),
+                    PercentText = sample ? SamplePercent : Percent(count, responded),
+                    PercentFontSize = percentFont,
                 });
             }
             return items;
