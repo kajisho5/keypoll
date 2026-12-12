@@ -32,6 +32,8 @@ namespace Keypoll.PowerPointAddIn
         public bool Empty;
         public Box PercentBox;
         public string PercentText;
+        /// <summary>正解の行。</summary>
+        public bool Correct;
         /// <summary>割合の文字の大きさ（質問スライドの上に出すときだけ使う）。</summary>
         public float PercentFontSize;
     }
@@ -75,6 +77,10 @@ namespace Keypoll.PowerPointAddIn
         public static Box MessageArea(float slideWidth, float slideHeight) =>
             new Box(slideWidth * 0.08f, slideHeight * 0.34f, slideWidth * 0.84f, slideHeight * 0.40f);
 
+        /// <summary>残り時間の置き場所。スライドの右下の隅。</summary>
+        public static Box CountdownArea(float slideWidth, float slideHeight) =>
+            new Box(slideWidth * 0.70f, slideHeight * 0.90f, slideWidth * 0.26f, slideHeight * 0.07f);
+
         public static float NoteFontSize(float slideHeight) => slideHeight * 0.04f;
         public static float MessageFontSize(float slideHeight) => slideHeight * 0.06f;
 
@@ -104,7 +110,8 @@ namespace Keypoll.PowerPointAddIn
 
         /// <param name="names">答えの名前。無い所は null か空にする（番号だけ出す）。</param>
         /// <param name="sample">見本のとき。割合の数字を出さない。</param>
-        public static List<RowItem> Build(float slideWidth, float slideHeight, int[] counts, int responded, string[] names, bool sample)
+        /// <param name="correct">正解の答えの番号（1 から）。無ければ 0。その行の割合の後ろに「正解」と出す。</param>
+        public static List<RowItem> Build(float slideWidth, float slideHeight, int[] counts, int responded, string[] names, bool sample, int correct = 0)
         {
             if (counts == null) throw new ArgumentNullException(nameof(counts));
             var items = new List<RowItem>(counts.Length);
@@ -119,7 +126,7 @@ namespace Keypoll.PowerPointAddIn
             var fontSize = FontSize(slideWidth, slideHeight, counts.Length);
             var barHeight = BarHeight(slideWidth, slideHeight, counts.Length);
             var nameHeight = fontSize * 1.35f;
-            var percentWidth = fontSize * 3.2f; // 「100%」が入る幅
+            var percentWidth = fontSize * (correct > 0 ? PercentEmsWithMark : PercentEms);
             var gap = PercentGap(slideWidth, slideHeight, counts.Length);
             var barMax = columnWidth - percentWidth - gap;
 
@@ -145,7 +152,8 @@ namespace Keypoll.PowerPointAddIn
                     Empty = empty,
                     // 棒と同じ高さの枠に、上下の中央で置く
                     PercentBox = new Box(bar.Right + gap, barTop, percentWidth, barHeight),
-                    PercentText = sample ? SamplePercent : Percent(count, responded),
+                    PercentText = (sample ? SamplePercent : Percent(count, responded)) + (i + 1 == correct ? CorrectMark : ""),
+                    Correct = i + 1 == correct,
                 });
             }
             return items;
@@ -157,7 +165,8 @@ namespace Keypoll.PowerPointAddIn
         /// </summary>
         /// <param name="lines">答えの行の場所。上から順。</param>
         /// <param name="rightLimit">棒と割合を置いてよい右の端。</param>
-        public static List<RowItem> InPlace(IList<AnswerLine> lines, float rightLimit, int[] counts, int responded, bool sample)
+        /// <param name="correct">正解の答えの番号（1 から）。無ければ 0。</param>
+        public static List<RowItem> InPlace(IList<AnswerLine> lines, float rightLimit, int[] counts, int responded, bool sample, int correct = 0)
         {
             if (lines == null) throw new ArgumentNullException(nameof(lines));
             if (counts == null) throw new ArgumentNullException(nameof(counts));
@@ -179,7 +188,7 @@ namespace Keypoll.PowerPointAddIn
                 var barTop = line.Top + textHeight + Math.Max(0f, (gapBelow - barHeight) / 2f);
 
                 var percentFont = line.FontSize * 0.8f;
-                var percentWidth = percentFont * 3.2f;
+                var percentWidth = percentFont * (correct > 0 ? PercentEmsWithMark : PercentEms);
                 var gap = percentFont * 0.4f;
                 var barMax = Math.Max(20f, rightLimit - line.Left - percentWidth - gap);
                 var count = Math.Max(0, counts[i]);
@@ -191,12 +200,19 @@ namespace Keypoll.PowerPointAddIn
                     Bar = bar,
                     Empty = empty,
                     PercentBox = new Box(bar.Right + gap, barTop, percentWidth, barHeight),
-                    PercentText = sample ? SamplePercent : Percent(count, responded),
+                    PercentText = (sample ? SamplePercent : Percent(count, responded)) + (i + 1 == correct ? CorrectMark : ""),
+                    Correct = i + 1 == correct,
                     PercentFontSize = percentFont,
                 });
             }
             return items;
         }
+
+        /// <summary>割合の置き場所の幅（文字の大きさの何倍か）。「100%」が入る幅。</summary>
+        public const float PercentEms = 3.2f;
+        /// <summary>正解のある質問の、割合の置き場所の幅。「100%　正解」が入る幅。棒はその分だけ短くなる。</summary>
+        public const float PercentEmsWithMark = 6.4f;
+        public const string CorrectMark = "　正解";
 
         /// <summary>
         /// 棒を、同じ大きさの小さな部品（ブロックや丸）の並びに分ける。

@@ -135,7 +135,7 @@ namespace Keypoll.PowerPointAddIn
         private const int MsoGradientHorizontal = 1, MsoGradientVertical = 2, MsoPatternWideUpwardDiagonal = 26;
         private const int MsoSegmentLine = 0, MsoEditingAuto = 0;
         private const int MsoAnimEffectAppear = 1, MsoAnimateLevelNone = 0, MsoAnimTriggerOnPageClick = 1;
-        private const int PpLayoutTitleOnly = 11, PpAlignLeft = 1, PpAlignCenter = 2, PpAutoSizeNone = 0;
+        private const int PpLayoutTitleOnly = 11, PpAlignLeft = 1, PpAlignCenter = 2, PpAlignRight = 3, PpAutoSizeNone = 0;
 
         private static readonly Guid EventsId = new Guid("914934C2-5A91-11CF-8700-00AA0060263B");
 
@@ -153,6 +153,18 @@ namespace Keypoll.PowerPointAddIn
         private int _choices = QuestionSpec.DefaultChoices;
         /// <summary>選択欄で選んでいる棒のデザイン。新しい結果スライドに使う。</summary>
         private int _style = BarStyle.Default;
+        /// <summary>選択欄で選んでいる正解（0 は「なし」）と、制限時間（秒。0 は「なし」）。</summary>
+        private int _correct;
+        private int _timeLimit;
+
+        /// <summary>今、受付中にしている質問のスライドと設定。残り時間を出すのに使う。</summary>
+        private object _activeSlide;
+        private QuestionSpec _activeSpec;
+        /// <summary>「受信機アプリを起動」を押してから、返事が来るまで状態を確かめ続ける期限。</summary>
+        private DateTime _launchUntil = DateTime.MinValue;
+        /// <summary>受信機アプリの場所の読み方と、起動のしかた。テストでは差し替える。</summary>
+        internal Func<string> ReadReceiverPath = ReceiverLauncher.ReadPath;
+        internal Action<string> StartReceiver = ReceiverLauncher.Start;
 
         /// <summary>今、受付中にしている質問。無ければ null。</summary>
         private string _activeId;
@@ -275,6 +287,8 @@ namespace Keypoll.PowerPointAddIn
             switch (ControlId(control))
             {
                 case Ribbon.Choices: return QuestionSpec.KindHasChoices(_kind);
+                case Ribbon.Correct: return _kind == SpecKind.SingleChoice;
+                case Ribbon.Launch: return !LinkPipe.Settings.UseServer;
                 case Ribbon.ServerAddress:
                 case Ribbon.ServerKey:
                 case Ribbon.Role: return LinkPipe.Settings.UseServer;
@@ -314,6 +328,7 @@ namespace Keypoll.PowerPointAddIn
             Invalidate(Ribbon.ServerAddress);
             Invalidate(Ribbon.ServerKey);
             Invalidate(Ribbon.Role);
+            Invalidate(Ribbon.Launch);
             _generation++;
             ApplyReply(LinkPipe.Send(QuestionSpec.StatusJson), _generation);
             SaveLink(next);
@@ -337,6 +352,8 @@ namespace Keypoll.PowerPointAddIn
                 case Ribbon.BarStyle: return BarStyle.Count;
                 case Ribbon.Target: return LinkSettings.TargetLabels.Length;
                 case Ribbon.Role: return LinkSettings.RoleLabels.Length;
+                case Ribbon.Correct: return _choices + 1;
+                case Ribbon.TimeLimit: return QuestionSpec.TimeLimits.Length;
                 default: return QuestionSpec.MaxChoices - QuestionSpec.MinChoices + 1;
             }
         }
@@ -349,6 +366,8 @@ namespace Keypoll.PowerPointAddIn
                 case Ribbon.BarStyle: return BarStyle.Labels[index];
                 case Ribbon.Target: return LinkSettings.TargetLabels[index];
                 case Ribbon.Role: return LinkSettings.RoleLabels[index];
+                case Ribbon.Correct: return index == 0 ? "なし" : index.ToString(CultureInfo.InvariantCulture);
+                case Ribbon.TimeLimit: return QuestionSpec.TimeLimitLabel(QuestionSpec.TimeLimits[index]);
                 default: return (index + QuestionSpec.MinChoices).ToString(CultureInfo.InvariantCulture);
             }
         }
@@ -361,6 +380,8 @@ namespace Keypoll.PowerPointAddIn
                 case Ribbon.BarStyle: return _style - 1;
                 case Ribbon.Target: return LinkPipe.Settings.UseServer ? 1 : 0;
                 case Ribbon.Role: return LinkPipe.Settings.WatchOnly ? 1 : 0;
+                case Ribbon.Correct: return _correct;
+                case Ribbon.TimeLimit: return Math.Max(0, Array.IndexOf(QuestionSpec.TimeLimits, _timeLimit));
                 default: return _choices - QuestionSpec.MinChoices;
             }
         }
@@ -372,6 +393,13 @@ namespace Keypoll.PowerPointAddIn
                 case Ribbon.Kind:
                     _kind = (SpecKind)selectedIndex;
                     Invalidate(Ribbon.Choices);
+                    Invalidate(Ribbon.Correct);
+                    break;
+                case Ribbon.Correct:
+                    _correct = selectedIndex;
+                    break;
+                case Ribbon.TimeLimit:
+                    _timeLimit = QuestionSpec.TimeLimits[selectedIndex];
                     break;
                 case Ribbon.BarStyle:
                     _style = selectedIndex + 1;
@@ -390,6 +418,9 @@ namespace Keypoll.PowerPointAddIn
                     break;
                 default:
                     _choices = selectedIndex + QuestionSpec.MinChoices;
+                    // 選択肢を減らして、正解がその外になったら「なし」に戻す
+                    if (_correct > _choices) _correct = 0;
+                    Invalidate(Ribbon.Correct);
                     break;
             }
         }
@@ -402,6 +433,7 @@ namespace Keypoll.PowerPointAddIn
                 switch (id)
                 {
                     case Ribbon.Refresh: ApplyReply(LinkPipe.Send(QuestionSpec.StatusJson), _generation); break;
+                    case Ribbon.Launch: LaunchReceiver(); break;
                     case Ribbon.MakeQuestion: MakeQuestion(); break;
                     case Ribbon.ClearQuestion: ClearQuestion(); break;
                     case Ribbon.AddResult: AddResultSlide(); break;
@@ -447,7 +479,9 @@ namespace Keypoll.PowerPointAddIn
                 throw new UserProblem("このスライドは結果スライドです。質問にはできません。");
             var id = Tag(slide, QuestionSpec.TagId);
             if (id.Length == 0) id = Guid.NewGuid().ToString("N");
-            var spec = QuestionSpec.Create(id, _kind, _choices);
+            var spec = QuestionSpec.Create(id, _kind, _choices, _correct, _timeLimit);
+            SetTag(slide, QuestionSpec.TagCorrect, spec.Correct.ToString(CultureInfo.InvariantCulture));
+            SetTag(slide, QuestionSpec.TagTime, spec.TimeLimit.ToString(CultureInfo.InvariantCulture));
             SetTag(slide, QuestionSpec.TagId, spec.Id);
             SetTag(slide, QuestionSpec.TagKind, spec.KindWord);
             SetTag(slide, QuestionSpec.TagChoices, spec.Choices.ToString(CultureInfo.InvariantCulture));
@@ -585,7 +619,7 @@ namespace Keypoll.PowerPointAddIn
                     BarLayout.NoteFontSize(height), MsoAnchorMiddle, PpAlignCenter);
                 return;
             }
-            DrawRows(result, BarLayout.Build(width, height, BarLayout.Sample(spec.Choices), 0, ReadChoiceNames(question, spec.Choices), true), spec.Choices);
+            DrawRows(result, BarLayout.Build(width, height, BarLayout.Sample(spec.Choices), 0, ReadChoiceNames(question, spec.Choices), true, spec.Correct), spec.Choices);
         }
 
         // ---- 本番のボタン ----
@@ -638,6 +672,9 @@ namespace Keypoll.PowerPointAddIn
         {
             _generation++;
             StopFollowing();
+            RemoveCountdown();
+            _activeSlide = slide;
+            _activeSpec = spec;
             if (WatchOnly) return StartWatching(spec);
             var reply = LinkPipe.Send(spec.ToStartJson(join, TitleOf(slide)));
             if (!reply.Ok)
@@ -651,11 +688,92 @@ namespace Keypoll.PowerPointAddIn
             }
             _activeId = spec.Id;
             _closedTallies.Remove(spec.Id);
-            SetDetail("受付中　" + Progress(reply));
-            ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture), false);
+            ShowOpen(reply);
             if (_timer != null) _timer.Start();
             return null;
         }
+
+        /// <summary>受付中の表示。制限時間つきなら、残りの秒数をリボンと発表者画面とスライドに出す。</summary>
+        private void ShowOpen(LinkReply reply)
+        {
+            var count = reply.Responded.ToString(CultureInfo.InvariantCulture);
+            if (!reply.SecondsLeft.HasValue)
+            {
+                SetDetail("受付中　" + Progress(reply));
+                ShowBox(count, false);
+                return;
+            }
+            var left = "残り " + reply.SecondsLeft.Value.ToString(CultureInfo.InvariantCulture) + " 秒";
+            SetDetail("受付中　" + left + "　" + Progress(reply));
+            ShowBox(count + "　" + left, false);
+            ShowCountdown(left);
+        }
+
+        /// <summary>
+        /// 受付中のスライドの右下に、残り時間を出す。文字が変わるときだけ書き換える。
+        /// アドインが描いた図形の印を付けるので、結果を出すとき、次に受付を始めるときに消える。
+        /// </summary>
+        private void ShowCountdown(string text)
+        {
+            if (_activeSlide == null) return;
+            dynamic shape = FindCountdown(_activeSlide);
+            if (shape != null)
+            {
+                if ((string)shape.TextFrame.TextRange.Text != text) shape.TextFrame.TextRange.Text = text;
+                return;
+            }
+            dynamic s = _activeSlide;
+            dynamic presentation = s.Parent;
+            var width = (float)presentation.PageSetup.SlideWidth;
+            var height = (float)presentation.PageSetup.SlideHeight;
+            dynamic box = AddText(_activeSlide, BarLayout.CountdownArea(width, height), text, BarLayout.NoteFontSize(height), MsoAnchorMiddle, PpAlignRight);
+            box.TextFrame.WordWrap = MsoFalse;
+            box.TextFrame.TextRange.Font.Bold = MsoTrue;
+            box.Tags.Add(QuestionSpec.TagTimer, "1");
+        }
+
+        private void RemoveCountdown()
+        {
+            if (_activeSlide == null) return;
+            dynamic shape = FindCountdown(_activeSlide);
+            if (shape != null) shape.Delete();
+        }
+
+        private static object FindCountdown(object slide)
+        {
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            for (var i = (int)shapes.Count; i >= 1; i--)
+            {
+                dynamic shape = shapes.Item(i);
+                if ((string)shape.Tags.Item(QuestionSpec.TagTimer) == "1") return shape;
+            }
+            return null;
+        }
+
+        // ---- 受信機アプリを起動 ----
+
+        private void LaunchReceiver()
+        {
+            if (LinkPipe.Settings.UseServer)
+                throw new UserProblem("つなぐ先が「サーバー PC」です。受信機アプリは、サーバー PC で起動してください。");
+            var reply = LinkPipe.Send(QuestionSpec.StatusJson);
+            if (reply.Ok)
+            {
+                ApplyReply(reply, _generation);
+                throw new UserProblem("受信機アプリは、もう動いています。");
+            }
+            var path = ReadReceiverPath();
+            if (path == null)
+                throw new UserProblem("受信機アプリ（keypoll.exe）の場所が分かりません。keypoll.exe を手で開き、「設定」の「PowerPoint にアドインを入れる」をもう一度押してください。次からは、このボタンで起動できます。");
+            StartReceiver(path);
+            SetStatus("受信機アプリを起動しています…");
+            _launchUntil = DateTime.UtcNow.AddSeconds(30);
+            BeginPoll();
+            if (_timer != null) _timer.Start();
+        }
+
+        private bool Launching => DateTime.UtcNow < _launchUntil;
 
         /// <summary>スライドの題名（質問文として、結果の書き出しに載せる）。題名が無ければ空。</summary>
         private static string TitleOf(object slide)
@@ -674,6 +792,7 @@ namespace Keypoll.PowerPointAddIn
         {
             _generation++;
             _activeId = null;
+            RemoveCountdown();
             if (WatchOnly) return StopWatching(expectedId);
             var reply = LinkPipe.Send(expectedId != null ? QuestionSpec.CloseJsonFor(expectedId) : QuestionSpec.CloseJson);
             StopTimerIfIdle();
@@ -788,8 +907,10 @@ namespace Keypoll.PowerPointAddIn
                     _poll = null;
                     ApplyReply(reply, generation);
                     FollowWith(reply);
+                    if (reply.Ok) _launchUntil = DateTime.MinValue;
+                    else if (Launching) SetStatus("受信機アプリを起動しています…");
                 }
-                if (_activeId != null || _followId != null) BeginPoll();
+                if (_activeId != null || _followId != null || Launching) BeginPoll();
                 else StopTimerIfIdle();
             }
             finally
@@ -808,7 +929,7 @@ namespace Keypoll.PowerPointAddIn
 
         private void StopTimerIfIdle()
         {
-            if (_timer != null && _activeId == null && _followId == null && _poll == null) _timer.Stop();
+            if (_timer != null && _activeId == null && _followId == null && _poll == null && !Launching) _timer.Stop();
         }
 
         /// <summary>受信機アプリの返事を、リボンと発表者画面の数字に映す。</summary>
@@ -846,9 +967,24 @@ namespace Keypoll.PowerPointAddIn
                 }
                 else
                 {
-                    SetDetail((reply.IsOpen ? "バックアップ：メイン PC が受付中　" : "バックアップ：メイン PC が締め切りました　") + Progress(reply));
-                    ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture), false);
+                    var left = reply.IsOpen && reply.SecondsLeft.HasValue
+                        ? "残り " + reply.SecondsLeft.Value.ToString(CultureInfo.InvariantCulture) + " 秒" : null;
+                    SetDetail((reply.IsOpen ? "バックアップ：メイン PC が受付中　" : "バックアップ：メイン PC が締め切りました　") + (left != null ? left + "　" : "") + Progress(reply));
+                    ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture) + (left != null ? "　" + left : ""), false);
+                    if (left != null) ShowCountdown(left);
+                    else RemoveCountdown();
                 }
+                return;
+            }
+            if (reply.HasTally && reply.QuestionId == _activeId && !reply.IsOpen && _activeSpec != null && _activeSpec.TimeLimit > 0)
+            {
+                // 制限時間が来て、受信機アプリが締め切った。結果は、次の送りのボタン（か「締切」）で出す
+                _closedTallies[reply.QuestionId] = reply;
+                _activeId = null;
+                _generation++;
+                SetDetail("時間になったので締め切りました　" + Progress(reply));
+                ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture) + "　時間です", false);
+                ShowCountdown("時間です");
                 return;
             }
             if (!reply.HasTally || reply.QuestionId != _activeId || !reply.IsOpen)
@@ -857,8 +993,7 @@ namespace Keypoll.PowerPointAddIn
                 ShowBox("受付が止まっています", true);
                 return;
             }
-            SetDetail("受付中　" + Progress(reply));
-            ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture), false);
+            ShowOpen(reply);
         }
 
         // ---- PowerPoint の出来事 ----
@@ -941,7 +1076,7 @@ namespace Keypoll.PowerPointAddIn
             if (!spec.HasChoices) return; // 数字入力と出席確認は、結果スライドに出す
             KeepBarColors(slide);
             ClearDrawn(slide);
-            if (DrawInPlace(slide, spec, tally)) SetDetail("結果を出しました　" + Progress(tally));
+            if (DrawInPlace(slide, spec, tally)) SetDetail("結果を出しました　" + Progress(tally) + CorrectNote(tally));
             else SetDetail("答えの行が足りないため、このスライドには棒を出せません");
             // バックアップで、メイン PC がまだ締め切っていないときは、締め切るまで描き直す
             if (tally.IsOpen && WatchOnly && _followId != spec.Id) Follow(spec.Id, () => ShowInPlace(slide, spec));
@@ -957,8 +1092,8 @@ namespace Keypoll.PowerPointAddIn
             if (lines == null) return false;
             if (tally != null && tally.ChoiceCounts.Length != spec.Choices) return false;
             var rows = tally == null
-                ? BarLayout.InPlace(lines, rightLimit, BarLayout.Sample(spec.Choices), 0, true)
-                : BarLayout.InPlace(lines, rightLimit, tally.ChoiceCounts, tally.Responded, false);
+                ? BarLayout.InPlace(lines, rightLimit, BarLayout.Sample(spec.Choices), 0, true, spec.Correct)
+                : BarLayout.InPlace(lines, rightLimit, tally.ChoiceCounts, tally.Responded, false, spec.Correct);
             var style = StyleOf(slide);
             for (var i = 0; i < rows.Count; i++)
             {
@@ -969,7 +1104,7 @@ namespace Keypoll.PowerPointAddIn
                 dynamic percent = AddText(slide, place, row.PercentText, row.PercentFontSize, MsoAnchorMiddle, PpAlignLeft);
                 percent.TextFrame.WordWrap = MsoFalse;
                 percent.TextFrame.TextRange.Font.Bold = MsoTrue;
-                percent.TextFrame.TextRange.Font.Color.RGB = BarColor.ToOle(BarColor.PercentRed);
+                percent.TextFrame.TextRange.Font.Color.RGB = BarColor.ToOle(row.Correct ? BarColor.CorrectGreen : BarColor.PercentRed);
             }
             return true;
         }
@@ -1021,6 +1156,9 @@ namespace Keypoll.PowerPointAddIn
                 try
                 {
                     if (_activeId != null) CloseVoting(_activeId);
+                    // 時間切れのあと、結果を出さずに終えたときの「時間です」を残さない
+                    RemoveCountdown();
+                    _activeSlide = null;
                 }
                 finally
                 {
@@ -1044,6 +1182,7 @@ namespace Keypoll.PowerPointAddIn
         {
             StopFollowing();
             if (_activeId != null) CloseVoting(_activeId);
+            RemoveCountdown(); // 時間切れのあと、結果を出さずに離れたときの「時間です」を残さない
             HideBox();
             if (slide == null) return;
 
@@ -1129,9 +1268,9 @@ namespace Keypoll.PowerPointAddIn
             else
             {
                 var names = ReadChoiceNames(question, tally.ChoiceCounts.Length);
-                DrawRows(slide, BarLayout.Build(width, height, tally.ChoiceCounts, tally.Responded, names, false), tally.ChoiceCounts.Length);
+                DrawRows(slide, BarLayout.Build(width, height, tally.ChoiceCounts, tally.Responded, names, false, spec.Correct), tally.ChoiceCounts.Length);
             }
-            SetDetail("結果を出しました　" + Progress(tally));
+            SetDetail("結果を出しました　" + Progress(tally) + CorrectNote(tally));
         }
 
         /// <summary>プレゼンテーションの中から、その識別子の質問スライドと、その設定を探す。</summary>
@@ -1237,8 +1376,13 @@ namespace Keypoll.PowerPointAddIn
                 dynamic percent = AddText(slide, place, row.PercentText, fontSize, MsoAnchorMiddle, PpAlignLeft);
                 percent.TextFrame.WordWrap = MsoFalse;
                 percent.TextFrame.TextRange.Font.Bold = MsoTrue;
+                if (row.Correct) percent.TextFrame.TextRange.Font.Color.RGB = BarColor.ToOle(BarColor.CorrectGreen);
             }
         }
+
+        /// <summary>正解のある質問の、正解した台数（リボンに出す。客席には出さない）。</summary>
+        private static string CorrectNote(LinkReply tally) =>
+            tally.CorrectCount.HasValue ? "　正解 " + tally.CorrectCount.Value.ToString(CultureInfo.InvariantCulture) + " 台" : "";
 
         /// <summary>棒を1本描く。デザインによっては、いくつかの図形に分かれる。描いた物の右端を返す。</summary>
         private static float DrawBar(object slide, RowItem row, int style, int index, int color)
@@ -1468,7 +1612,8 @@ namespace Keypoll.PowerPointAddIn
 
         private static QuestionSpec ReadSpec(object slide, out string problem) =>
             QuestionSpec.FromTags(Tag(slide, QuestionSpec.TagId), Tag(slide, QuestionSpec.TagKind),
-                Tag(slide, QuestionSpec.TagChoices), Tag(slide, QuestionSpec.TagMax), out problem);
+                Tag(slide, QuestionSpec.TagChoices), Tag(slide, QuestionSpec.TagMax),
+                Tag(slide, QuestionSpec.TagCorrect), Tag(slide, QuestionSpec.TagTime), out problem);
 
         /// <summary>選んだスライドの設定を、リボンの表示と選択欄に映す。</summary>
         private void ShowSlideInfo(object slide)
@@ -1488,8 +1633,12 @@ namespace Keypoll.PowerPointAddIn
                 }
                 _kind = spec.Kind;
                 if (spec.HasChoices) _choices = spec.Choices;
+                _correct = spec.Correct;
+                _timeLimit = Array.IndexOf(QuestionSpec.TimeLimits, spec.TimeLimit) >= 0 ? spec.TimeLimit : 0;
                 Invalidate(Ribbon.Kind);
                 Invalidate(Ribbon.Choices);
+                Invalidate(Ribbon.Correct);
+                Invalidate(Ribbon.TimeLimit);
             }
             else if (Tag(slide, QuestionSpec.TagResultOf).Length > 0)
             {

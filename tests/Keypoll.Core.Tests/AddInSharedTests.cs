@@ -38,6 +38,102 @@ public class AddInLinkTests
     }
 
     [Fact]
+    public void 正解と制限時間も_受信機アプリが同じ内容で受け取る()
+    {
+        var (server, host) = NewHost();
+        var spec = QuestionSpec.Create("q-1", SpecKind.SingleChoice, 4, correct: 2, timeLimit: 30);
+        Assert.Equal("1つ選ぶ・4択・正解 2・30 秒", spec.Describe());
+
+        var response = server.Handle(spec.ToStartJson(false, "好きな季節は？"));
+
+        Assert.True(response.Ok, response.Error);
+        var question = Assert.Single(host.History()).Question;
+        Assert.Equal([2], question.CorrectChoices);
+        Assert.Equal(30, question.TimeLimitSeconds);
+        Assert.Equal(30, response.Tally!.SecondsLeft);
+        host.Submit(new KeyPress(1, "2", DateTimeOffset.Now));
+        host.Submit(new KeyPress(2, "3", DateTimeOffset.Now));
+        Assert.Equal(1, server.Handle(QuestionSpec.TallyJson).Tally!.CorrectCount);
+
+        // タグに書いて読み戻しても同じ
+        var read = QuestionSpec.FromTags("q-1", spec.KindWord, "4", "1", "2", "30", out var problem);
+        Assert.Null(problem);
+        Assert.Equal(spec.ToStartJson(), read!.ToStartJson());
+        // 前のバージョンで作ったスライド（タグが無い）と「なし」（0）は、正解も制限時間も無い
+        Assert.Equal(0, QuestionSpec.FromTags("q-1", spec.KindWord, "4", "1", "", "", out _)!.Correct);
+        Assert.DoesNotContain("correctChoices", QuestionSpec.FromTags("q-1", spec.KindWord, "4", "1", "0", "0", out _)!.ToStartJson());
+        Assert.DoesNotContain("timeLimitSeconds", QuestionSpec.Create("q-1", SpecKind.Number, 0).ToStartJson());
+    }
+
+    [Theory]
+    [InlineData((int)SpecKind.MultiChoice, 4, 2, 30, 0, 30)]   // 正解は、1つ選ぶ質問だけ
+    [InlineData((int)SpecKind.SingleChoice, 4, 5, 30, 0, 30)]  // 選択肢の外
+    [InlineData((int)SpecKind.SingleChoice, 4, 4, 7, 4, 0)]    // 選べない秒数
+    [InlineData((int)SpecKind.Attendance, 0, 1, 60, 0, 60)]
+    public void 使えない正解と制限時間は_なしにする(int kind, int choices, int correct, int time, int expectedCorrect, int expectedTime)
+    {
+        var (server, _) = NewHost();
+        var spec = QuestionSpec.Create("q-1", (SpecKind)kind, choices, correct, time);
+        Assert.Equal(expectedCorrect, spec.Correct);
+        Assert.Equal(expectedTime, spec.TimeLimit);
+        Assert.True(server.Handle(spec.ToStartJson()).Ok);
+    }
+
+    [Theory]
+    [InlineData("singleChoice", "4", "1", "5", "")]   // 正解が選択肢の外
+    [InlineData("singleChoice", "4", "1", "x", "")]
+    [InlineData("multiChoice", "4", "2", "1", "")]    // 複数選ぶ質問に正解
+    [InlineData("singleChoice", "4", "1", "", "-5")]
+    [InlineData("number", "0", "1", "", "99999")]
+    public void 読めない正解と制限時間のタグは_理由を返す(string kind, string choices, string max, string correct, string time)
+    {
+        Assert.Null(QuestionSpec.FromTags("q-1", kind, choices, max, correct, time, out var problem));
+        Assert.Contains("設定し直してください", problem);
+    }
+
+    [Fact]
+    public void 選べる制限時間は_どれも受信機アプリが受け付ける()
+    {
+        Assert.Equal(0, QuestionSpec.TimeLimits[0]);
+        Assert.All(QuestionSpec.TimeLimits.Skip(1), seconds =>
+            Assert.Null(new Question { Id = "q", Kind = QuestionKind.Attendance, TimeLimitSeconds = seconds }.Validate()));
+        Assert.Equal(["なし", "10 秒"], QuestionSpec.TimeLimits.Take(2).Select(QuestionSpec.TimeLimitLabel));
+    }
+
+    [Fact]
+    public void 正解の行には印を付け_その分だけ棒を短くする()
+    {
+        var lines = Enumerable.Range(0, 3).Select(i => new AnswerLine(100f, 200f + 60f * i, 28.8f, 24f)).ToList();
+        var plain = BarLayout.InPlace(lines, 880f, [40, 40, 20], 100, false);
+        var marked = BarLayout.InPlace(lines, 880f, [40, 40, 20], 100, false, 2);
+
+        Assert.Equal(["40%", "40%　正解", "20%"], marked.Select(r => r.PercentText));
+        Assert.Equal([false, true, false], marked.Select(r => r.Correct));
+        Assert.True(marked[0].Bar.Width < plain[0].Bar.Width);
+        Assert.Equal(marked[0].Bar.Width, marked[1].Bar.Width); // 同じ票数なら、印のある行も同じ長さ
+        Assert.All(marked, r => Assert.True(r.PercentBox.Right <= 880.01f));
+        Assert.All(plain, r => Assert.False(r.Correct));
+
+        var slide = BarLayout.Build(960f, 540f, [1, 3], 4, null, false, 1);
+        Assert.Equal(["25%　正解", "75%"], slide.Select(r => r.PercentText));
+        Assert.All(slide, r => Assert.True(r.PercentBox.Right <= BarLayout.ChartArea(960f, 540f).Right + 0.01f));
+        Assert.Equal("–%　正解", BarLayout.Build(960f, 540f, BarLayout.Sample(2), 0, null, true, 1)[0].PercentText);
+    }
+
+    [Theory]
+    [InlineData(@"C:\tools\keypoll\keypoll.exe", true)]
+    [InlineData("  C:\\tools\\keypoll\\KEYPOLL.EXE\r\n", true)]
+    [InlineData(@"C:\tools\keypoll\other.exe", false)] // keypoll.exe 以外は起動しない
+    [InlineData("keypoll.exe", false)]                    // 場所が分からない書き方
+    [InlineData("", false)]
+    public void 受信機アプリの場所は_keypollの実行ファイルだけを受け付ける(string text, bool ok)
+    {
+        if (!OperatingSystem.IsWindows()) text = text.Replace(@"C:\", "/").Replace('\\', '/');
+        Assert.Equal(ok, ReceiverLauncher.Parse(text) != null);
+        Assert.Equal(AddInRegistration.ReceiverPathFileName, ReceiverLauncher.PathFileName);
+    }
+
+    [Fact]
     public void 状態と締切と集計の頼みごとが通る()
     {
         var (server, host) = NewHost();

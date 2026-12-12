@@ -23,6 +23,12 @@ namespace Keypoll.PowerPointAddIn
         public const string TagKind = "KEYPOLL_KIND";
         public const string TagChoices = "KEYPOLL_CHOICES";
         public const string TagMax = "KEYPOLL_MAX";
+        /// <summary>正解の答えの番号（1 から）。無ければ 0 か、タグ無し。1つ選ぶ質問だけ。</summary>
+        public const string TagCorrect = "KEYPOLL_CORRECT";
+        /// <summary>制限時間（秒）。無ければ 0 か、タグ無し。</summary>
+        public const string TagTime = "KEYPOLL_TIME";
+        /// <summary>残り時間の表示に付ける印（値は 1）。</summary>
+        public const string TagTimer = "KEYPOLL_TIMER";
         /// <summary>結果スライドに付ける。値は元の質問の識別子。</summary>
         public const string TagResultOf = "KEYPOLL_RESULT_OF";
         /// <summary>アドインが描いた図形に付ける。描き直すときに、この印の図形だけを消す。</summary>
@@ -60,28 +66,55 @@ namespace Keypoll.PowerPointAddIn
         /// <summary>選べる数の上限。1つ選ぶ質問は 1、複数選ぶ質問は選択肢の数まで。</summary>
         public int Max { get; private set; }
 
+        /// <summary>正解の答えの番号（1 から）。無ければ 0。</summary>
+        public int Correct { get; private set; }
+        /// <summary>制限時間（秒）。無ければ 0。</summary>
+        public int TimeLimit { get; private set; }
+
+        /// <summary>選べる制限時間（秒）。0 は「なし」。受信機アプリが受け付けるのは 1〜3600 秒。</summary>
+        public static readonly int[] TimeLimits = { 0, 10, 15, 20, 30, 45, 60, 90, 120, 180 };
+
+        public static string TimeLimitLabel(int seconds) =>
+            seconds == 0 ? "なし" : seconds.ToString(CultureInfo.InvariantCulture) + " 秒";
+
         public bool HasChoices => Kind == SpecKind.SingleChoice || Kind == SpecKind.MultiChoice;
         public string KindWord => KindWords[(int)Kind];
 
         public static bool KindHasChoices(SpecKind kind) => kind == SpecKind.SingleChoice || kind == SpecKind.MultiChoice;
 
         /// <summary>リボンで選んだ内容から設定を作る。複数選ぶ質問は、選択肢の数まで選べる設定にする。</summary>
-        public static QuestionSpec Create(string id, SpecKind kind, int choices)
+        /// <param name="correct">正解の番号。1つ選ぶ質問で、選択肢の範囲にあるときだけ使う。</param>
+        /// <param name="timeLimit">制限時間（秒）。<see cref="TimeLimits"/> に無い値は「なし」にする。</param>
+        public static QuestionSpec Create(string id, SpecKind kind, int choices, int correct = 0, int timeLimit = 0)
         {
-            if (!KindHasChoices(kind)) return new QuestionSpec { Id = id, Kind = kind, Choices = 0, Max = 1 };
+            if (System.Array.IndexOf(TimeLimits, timeLimit) < 0) timeLimit = 0;
+            if (!KindHasChoices(kind)) return new QuestionSpec { Id = id, Kind = kind, Choices = 0, Max = 1, TimeLimit = timeLimit };
             if (choices < MinChoices) choices = MinChoices;
             if (choices > MaxChoices) choices = MaxChoices;
-            return new QuestionSpec { Id = id, Kind = kind, Choices = choices, Max = kind == SpecKind.MultiChoice ? choices : 1 };
+            if (kind != SpecKind.SingleChoice || correct < 1 || correct > choices) correct = 0;
+            return new QuestionSpec { Id = id, Kind = kind, Choices = choices, Max = kind == SpecKind.MultiChoice ? choices : 1, Correct = correct, TimeLimit = timeLimit };
         }
 
         /// <summary>
         /// スライドのタグから設定を読む。識別子が空なら質問ではない（null を返し、problem も null）。
         /// 識別子はあるのに中身が読めないときは null を返し、problem に理由を入れる。
         /// </summary>
-        public static QuestionSpec FromTags(string id, string kind, string choices, string max, out string problem)
+        public static QuestionSpec FromTags(string id, string kind, string choices, string max, out string problem) =>
+            FromTags(id, kind, choices, max, null, null, out problem);
+
+        /// <param name="correct">正解のタグ。空なら「なし」。</param>
+        /// <param name="time">制限時間のタグ。空なら「なし」。</param>
+        public static QuestionSpec FromTags(string id, string kind, string choices, string max, string correct, string time, out string problem)
         {
             problem = null;
             if (string.IsNullOrWhiteSpace(id)) return null;
+            var seconds = 0;
+            if (!string.IsNullOrEmpty(time)
+                && (!int.TryParse(time, NumberStyles.None, CultureInfo.InvariantCulture, out seconds) || seconds > 3600))
+            {
+                problem = "このスライドの質問の設定が読めません（制限時間）。「このスライドを質問にする」で設定し直してください。";
+                return null;
+            }
             var kindIndex = System.Array.IndexOf(KindWords, kind ?? "");
             if (kindIndex < 0)
             {
@@ -89,7 +122,7 @@ namespace Keypoll.PowerPointAddIn
                 return null;
             }
             var specKind = (SpecKind)kindIndex;
-            if (!KindHasChoices(specKind)) return new QuestionSpec { Id = id, Kind = specKind, Choices = 0, Max = 1 };
+            if (!KindHasChoices(specKind)) return new QuestionSpec { Id = id, Kind = specKind, Choices = 0, Max = 1, TimeLimit = seconds };
             if (!int.TryParse(choices, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count < MinChoices || count > MaxChoices)
             {
                 problem = "このスライドの質問の設定が読めません（選択肢の数）。「このスライドを質問にする」で設定し直してください。";
@@ -102,12 +135,25 @@ namespace Keypoll.PowerPointAddIn
                 problem = "このスライドの質問の設定が読めません（選べる数）。「このスライドを質問にする」で設定し直してください。";
                 return null;
             }
-            return new QuestionSpec { Id = id, Kind = specKind, Choices = count, Max = limit };
+            var answer = 0;
+            if (!string.IsNullOrEmpty(correct)
+                && (!int.TryParse(correct, NumberStyles.None, CultureInfo.InvariantCulture, out answer) || answer > count
+                    || (answer > 0 && specKind != SpecKind.SingleChoice)))
+            {
+                problem = "このスライドの質問の設定が読めません（正解）。「このスライドを質問にする」で設定し直してください。";
+                return null;
+            }
+            return new QuestionSpec { Id = id, Kind = specKind, Choices = count, Max = limit, Correct = answer, TimeLimit = seconds };
         }
 
-        /// <summary>画面に出す短い説明（例：「1つ選ぶ・4択」）。</summary>
-        public string Describe() =>
-            HasChoices ? KindLabels[(int)Kind] + "・" + Choices.ToString(CultureInfo.InvariantCulture) + "択" : KindLabels[(int)Kind];
+        /// <summary>画面に出す短い説明（例：「1つ選ぶ・4択・正解 2・30 秒」）。</summary>
+        public string Describe()
+        {
+            var text = HasChoices ? KindLabels[(int)Kind] + "・" + Choices.ToString(CultureInfo.InvariantCulture) + "択" : KindLabels[(int)Kind];
+            if (Correct > 0) text += "・正解 " + Correct.ToString(CultureInfo.InvariantCulture);
+            if (TimeLimit > 0) text += "・" + TimeLimitLabel(TimeLimit);
+            return text;
+        }
 
         /// <summary>受信機アプリへ送る「受付開始」の1行。join が true なら、同じ質問がもう受付中のときはやり直さない。</summary>
         public string ToStartJson(bool join = false, string text = null)
@@ -117,6 +163,8 @@ namespace Keypoll.PowerPointAddIn
             json.Append(",\"kind\":").Append(Quote(KindWord));
             json.Append(",\"choiceCount\":").Append(Choices.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"maxSelections\":").Append(Max.ToString(CultureInfo.InvariantCulture));
+            if (Correct > 0) json.Append(",\"correctChoices\":[").Append(Correct.ToString(CultureInfo.InvariantCulture)).Append(']');
+            if (TimeLimit > 0) json.Append(",\"timeLimitSeconds\":").Append(TimeLimit.ToString(CultureInfo.InvariantCulture));
             if (!string.IsNullOrEmpty(text))
                 json.Append(",\"text\":").Append(Quote(text.Length > MaxTextLength ? text.Substring(0, MaxTextLength) : text));
             json.Append('}');

@@ -501,6 +501,85 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         [Fact]
+        public void タブから受信機アプリを起動し_正解と制限時間つきの質問を通す()
+        {
+            var exe = Environment.GetEnvironmentVariable("KEYPOLL_EXE");
+            Assert.True(File.Exists(exe), "受信機アプリが見つかりません: " + exe);
+            Assert.False(LinkPipe.Send(QuestionSpec.StatusJson).Ok, "テストの前から受信機アプリが動いています。止めてから実行してください。");
+
+            // --- 受信機アプリを起動 ---
+            _addIn.ReadReceiverPath = () => null;
+            Press(Ribbon.Launch);
+            Assert.Contains("場所が分かりません", Assert.Single(_messages));
+            _messages.Clear();
+            _addIn.ReadReceiverPath = () => exe;
+            _addIn.StartReceiver = path => _receiver = Process.Start(new ProcessStartInfo(path) { UseShellExecute = false });
+            Press(Ribbon.Launch);
+            Assert.Empty(_messages);
+            Assert.NotNull(_receiver);
+            Assert.Equal("受信機アプリを起動しています…", Label(Ribbon.Status));
+            var starting = Stopwatch.StartNew();
+            while (!Label(Ribbon.Status).StartsWith("受信機：接続中", StringComparison.Ordinal))
+            {
+                Assert.True(starting.Elapsed < TimeSpan.FromSeconds(60), "起動した受信機アプリの状態が、タブに出ませんでした: " + Label(Ribbon.Status));
+                Thread.Sleep(200);
+                _addIn.PollNow();
+            }
+            Press(Ribbon.Launch); // もう動いているときは、2つ目を起動しない
+            Assert.Contains("もう動いています", Assert.Single(_messages));
+            _messages.Clear();
+
+            // --- 正解と制限時間つきの質問 ---
+            var question = NewSlide("いちばん暑い季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Assert.Equal(5, _addIn.GetItemCount(new FakeControl(Ribbon.Correct))); // なし、1〜4
+            _addIn.OnDropDown(new FakeControl(Ribbon.Correct), "", 2);
+            _addIn.OnDropDown(new FakeControl(Ribbon.TimeLimit), "", Array.IndexOf(QuestionSpec.TimeLimits, 10));
+            Press(Ribbon.MakeQuestion);
+            Assert.Empty(_messages);
+            Assert.Equal("2", question.Tags.Item("KEYPOLL_CORRECT"));
+            Assert.Equal("10", question.Tags.Item("KEYPOLL_TIME"));
+            Assert.Equal("このスライド：質問（1つ選ぶ・4択・正解 2・10 秒）", Label(Ribbon.SlideInfo));
+            // 見本にも、正解の印を出す
+            var sample = question.Drawn.Where(s => s.Kind == "text").ToList();
+            Assert.Equal(new[] { "–%", "–%　正解", "–%", "–%" }, sample.Select(s => s.TextFrame.TextRange.Text).ToArray());
+            Assert.Equal(BarColor.ToOle(BarColor.CorrectGreen), sample[1].TextFrame.TextRange.Font.Color.RGB);
+
+            var show = StartShow();
+            GoTo(show, question);
+            Click(show, question, "start");
+            Assert.StartsWith("受付中　残り ", Label(Ribbon.Detail));
+            var timer = Assert.Single(question.Drawn, s => s.Tags.Item("KEYPOLL_TIMER") == "1");
+            Assert.StartsWith("残り ", timer.TextFrame.TextRange.Text);
+            Assert.InRange(timer.Left + timer.Width, 0f, 960.01f);
+            Assert.Empty(question.Bars(1)); // 受付中は棒を出さない
+
+            // 10 秒たつと、受信機アプリが締め切る。結果は、次のボタンまで出さない
+            PollUntil(() => Label(Ribbon.Detail).StartsWith("時間になったので締め切りました　", StringComparison.Ordinal), "時間切れで締め切られませんでした");
+            Assert.Equal("時間です", timer.TextFrame.TextRange.Text);
+            Assert.Single(question.Drawn);
+            var closed = LinkPipe.Send(QuestionSpec.TallyJson);
+            Assert.True(closed.Ok, closed.Error);
+            Assert.False(closed.IsOpen);
+            Assert.True(closed.Responded > 0, "練習モードの投票が1つも入りませんでした。");
+
+            Click(show, question, "show");
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+            Assert.EndsWith("　正解 " + closed.CorrectCount + " 台", Label(Ribbon.Detail));
+            Assert.DoesNotContain(question.Drawn, s => s.Tags.Item("KEYPOLL_TIMER") == "1");
+            var texts = question.Drawn.Where(s => s.Kind == "text").ToList();
+            Assert.Equal(closed.ChoiceCounts.Select((c, i) => BarLayout.Percent(c, closed.Responded) + (i == 1 ? "　正解" : "")).ToArray(),
+                texts.Select(s => s.TextFrame.TextRange.Text).ToArray());
+            Assert.Equal(BarColor.ToOle(BarColor.CorrectGreen), texts[1].TextFrame.TextRange.Font.Color.RGB);
+            Assert.Equal(BarColor.ToOle(BarColor.PercentRed), texts[0].TextFrame.TextRange.Font.Color.RGB);
+            Assert.All(question.Drawn, s => Assert.InRange(s.Left + s.Width, 0f, 960.01f));
+            EndShow();
+            Assert.Empty(_messages);
+        }
+
+        [Fact]
         public void サーバーPCにLANでつなぎ_バックアップは見るだけでメインと同じ結果を映す()
         {
             int port;

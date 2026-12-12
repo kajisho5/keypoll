@@ -31,6 +31,11 @@ public static class AddInRegistration
     public const string ClassId = "BA85E24B-57F9-4D64-AE12-FCC956055071";
     public const string ClassName = "Keypoll.PowerPointAddIn.Connect";
     public const string FileName = "Keypoll.PowerPointAddIn.dll";
+    /// <summary>
+    /// 受信機アプリの場所を書き残すファイルの名前（アドインの写しと同じフォルダ）。
+    /// アドインの「受信機アプリを起動」が読む。アドイン側（ReceiverLauncher）と同じでなければならない。
+    /// </summary>
+    public const string ReceiverPathFileName = "receiver-path.txt";
 
     /// <summary>PowerPoint が起動時に読み込む、という指定。</summary>
     public const int LoadAtStartup = 3;

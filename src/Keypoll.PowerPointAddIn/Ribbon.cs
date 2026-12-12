@@ -30,6 +30,9 @@ namespace Keypoll.PowerPointAddIn
         public const string Refresh = "refresh";
         public const string Kind = "kind";
         public const string Choices = "choices";
+        public const string Correct = "correct";
+        public const string TimeLimit = "timeLimit";
+        public const string Launch = "launch";
         public const string SlideInfo = "slideInfo";
         public const string MakeQuestion = "makeQuestion";
         public const string ClearQuestion = "clearQuestion";
@@ -55,10 +58,13 @@ namespace Keypoll.PowerPointAddIn
           <labelControl id=""status"" getLabel=""GetLabel"" />
           <labelControl id=""detail"" getLabel=""GetLabel"" />
           <button id=""refresh"" label=""状態を確かめる"" onAction=""OnButton"" />
+          <button id=""launch"" label=""受信機アプリを起動"" getEnabled=""GetEnabled"" onAction=""OnButton"" />
         </group>
         <group id=""questionGroup"" label=""質問の準備"">
           <dropDown id=""kind"" label=""質問の種類"" sizeString=""ＷＷＷＷＷ"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
           <dropDown id=""choices"" label=""選択肢の数"" sizeString=""ＷＷＷＷＷ"" getEnabled=""GetEnabled"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
+          <dropDown id=""correct"" label=""正解"" sizeString=""ＷＷＷＷＷ"" getEnabled=""GetEnabled"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
+          <dropDown id=""timeLimit"" label=""制限時間"" sizeString=""ＷＷＷＷＷ"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
           <labelControl id=""slideInfo"" getLabel=""GetLabel"" />
           <button id=""makeQuestion"" label=""このスライドを質問にする"" onAction=""OnButton"" />
           <button id=""clearQuestion"" label=""質問をやめる"" onAction=""OnButton"" />
