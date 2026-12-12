@@ -126,7 +126,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             var limit = Stopwatch.StartNew();
             while (!done())
             {
-                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "／" + Label(Ribbon.Status) + "／" + Label(Ribbon.CheckInfo) + "）");
+                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "／" + Label(Ribbon.Status) + "／" + Label(Ribbon.CheckInfo) + "／受信機アプリ：" + (_receiver == null ? "起動していない" : _receiver.HasExited ? "終了（コード " + _receiver.ExitCode + "）" : "動いている") + "）");
                 Thread.Sleep(100);
                 _addIn.PollNow();
             }
