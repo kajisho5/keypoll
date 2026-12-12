@@ -179,6 +179,43 @@ public class AddInLinkTests
     }
 
     [Fact]
+    public void 旧ソフトの質問の選択肢の数を_スライドの答えの行に合わせる()
+    {
+        string Tags(Dictionary<string, string> d, string name) => d.TryGetValue(name, out var v) ? v : "";
+        // 本番のファイルにあった形：1つ選ぶ、設定は4つのまま、答えは3行
+        var single = new Dictionary<string, string> { ["ANSWERTYPE"] = "1", ["POINT"] = "~0~0~0~0", ["CORRECTITEM"] = "4" };
+        var q = LegacyQuestion.Read(n => Tags(single, n), out _)!;
+        Assert.Equal(4, q.Choices);
+        q.FitToAnswerLines(3);
+        Assert.Equal(3, q.Choices);
+        Assert.Equal(0, q.Correct);
+        Assert.Contains("旧ソフトの設定では 4 でしたが、スライドの答えが 3 行なので 3 にしました", q.Note);
+        Assert.Contains("正解（4）は答えの数より大きいため", q.Note);
+
+        // 複数選ぶ：選べる数も答えの数までにする
+        var multi = new Dictionary<string, string> { ["ANSWERTYPE"] = "9", ["POINT"] = "~0~0~0~0~0", ["ELECTNUM"] = "5" };
+        q = LegacyQuestion.Read(n => Tags(multi, n), out _)!;
+        q.FitToAnswerLines(4);
+        Assert.Equal(4, q.Choices);
+        Assert.Equal(4, q.Max);
+
+        // 同じ数、番号つきの行が無い（0）、選択肢に使えない数（1、11）のときは変えない
+        foreach (var lines in new[] { 5, 0, 1, 11 })
+        {
+            q = LegacyQuestion.Read(n => Tags(multi, n), out _)!;
+            q.FitToAnswerLines(lines);
+            Assert.Equal(5, q.Choices);
+            Assert.Null(q.Note);
+        }
+        // 数字入力は変えない
+        var number = new Dictionary<string, string> { ["ANSWERTYPE"] = "11" };
+        q = LegacyQuestion.Read(n => Tags(number, n), out _)!;
+        var before = q.Note;
+        q.FitToAnswerLines(3);
+        Assert.Equal(before, q.Note);
+    }
+
+    [Fact]
     public void 旧ソフトの質問でないスライドと_読めない正解()
     {
         Assert.Null(Legacy(out var skip));

@@ -86,9 +86,17 @@ namespace Keypoll.PowerPointAddIn.Tests
             _owner.Keep(new FakeShape(_owner, "freeform", _xs.Min(), _ys.Min(), _xs.Max() - _xs.Min(), _ys.Max() - _ys.Min()));
     }
 
+    public sealed class FakeBullet
+    {
+        public int Visible { get; set; }
+        /// <summary>0=なし、1=記号、2=番号（PpBulletType）。</summary>
+        public int Type { get; set; }
+    }
+
     public sealed class FakeParagraphFormat
     {
         public int Alignment { get; set; }
+        public FakeBullet Bullet { get; } = new FakeBullet();
     }
 
     public sealed class FakeTextRange
@@ -112,7 +120,7 @@ namespace Keypoll.PowerPointAddIn.Tests
         {
             var parts = Text.Split('\r');
             if (start < 0) return new FakeTextRange { Text = Text, Font = Font, Owner = Owner, Count = parts.Length };
-            return new FakeTextRange
+            var one = new FakeTextRange
             {
                 Text = parts[start - 1],
                 Font = Font,
@@ -122,6 +130,12 @@ namespace Keypoll.PowerPointAddIn.Tests
                 BoundWidth = Owner.Width,
                 BoundHeight = Font.Size * 1.2f,
             };
+            if (Owner.Numbered)
+            {
+                one.ParagraphFormat.Bullet.Visible = -1;
+                one.ParagraphFormat.Bullet.Type = 2;
+            }
+            return one;
         }
     }
 
@@ -203,6 +217,8 @@ namespace Keypoll.PowerPointAddIn.Tests
         public int Visible { get; set; } = -1;
         /// <summary>テスト用：本文の段落の間隔（ポイント）。</summary>
         internal float LinePitch = 60f;
+        /// <summary>テスト用：本文が番号つきの箇条書きか。</summary>
+        internal bool Numbered;
         public int HasTextFrame => -1;
         public void Delete() => _owner.Remove(this);
     }
