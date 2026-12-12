@@ -20,6 +20,8 @@ internal static class AddInInstaller
     /// </summary>
     private static string InstalledPath => Path.Combine(AppSettings.Folder, "addin", AddInRegistration.FileName);
 
+    private static string ReceiverPathFile => Path.Combine(AppSettings.Folder, "addin", AddInRegistration.ReceiverPathFileName);
+
     public static AddInState State()
     {
         using var key = Registry.CurrentUser.OpenSubKey(AddInRegistration.AddInKey);
@@ -42,6 +44,8 @@ internal static class AddInInstaller
                 Directory.CreateDirectory(Path.GetDirectoryName(InstalledPath)!);
                 File.WriteAllBytes(InstalledPath, bytes);
             }
+            // アドインの「受信機アプリを起動」のために、この受信機アプリの場所を書き残す
+            if (Environment.ProcessPath is { } self) File.WriteAllText(ReceiverPathFile, self, new System.Text.UTF8Encoding(false));
         }
         catch (IOException ex)
         {
@@ -77,6 +81,7 @@ internal static class AddInInstaller
         }
         try
         {
+            File.Delete(ReceiverPathFile);
             File.Delete(InstalledPath);
             return true;
         }

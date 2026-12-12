@@ -202,6 +202,7 @@ public sealed class LinkClient : IAsyncDisposable
 public sealed class PollHost
 {
     private readonly object _gate = new();
+    private readonly object _handleGate = new();
     private readonly Func<int> _keypadCount;
     private readonly Func<bool> _deviceConnected;
     private readonly Func<DateTimeOffset> _now;
@@ -223,6 +224,11 @@ public sealed class PollHost
         _stopVoting = stopVoting;
     }
 
+    /// <summary>キーパッドの入力が1つ届いた（受付中のときだけ。受け付けなかった物も含む）。記録を残すために使う。</summary>
+    public event Action<PollRound, KeyPress, AcceptResult>? Submitted;
+    /// <summary>受付が始まった、または締め切られた。</summary>
+    public event Action<PollRound>? RoundChanged;
+
     /// <summary>これまでの受付のすべて（古い順）。</summary>
     public IReadOnlyList<PollRound> History()
     {
@@ -232,61 +238,135 @@ public sealed class PollHost
     public AcceptResult Submit(KeyPress press)
     {
         PollRound? round;
-        lock (_gate) { round = _current; }
-        return round?.Accept(press) ?? AcceptResult.RejectedClosed;
+        lock (_gate)
+        {
+            round = _current;
+            // 制限時間を過ぎた入力は受け付けない（締め切る処理そのものは、次の頼みごとのときに行う）
+            if (round is not null && IsDue(round)) return AcceptResult.RejectedClosed;
+        }
+        if (round is null) return AcceptResult.RejectedClosed;
+        var result = round.Accept(press);
+        if (result != AcceptResult.RejectedClosed) Submitted?.Invoke(round, press, result);
+        return result;
     }
 
+    /// <summary>
+    /// 頼みごとは1つずつ順に処理する。機器への指図（受付開始、停止）は、集計の鍵（_gate）を持たずに行う。
+    /// 機器は画面のスレッドで動き、キーパッドの入力も同じスレッドから <see cref="Submit"/> に来るので、
+    /// 鍵を持ったまま機器を待つと、互いに待ち合って固まる。
+    /// </summary>
     public LinkResponse Handle(LinkRequest request)
+    {
+        var changed = new List<PollRound>();
+        try
+        {
+            lock (_handleGate)
+            {
+                ExpireIfDue(changed);
+                var response = HandleCore(request, changed);
+                return response.Tally is { IsOpen: true } tally ? response with { Tally = tally with { SecondsLeft = SecondsLeft(tally) } } : response;
+            }
+        }
+        finally
+        {
+            // 知らせは、鍵を放してから出す（受け取った側が集計を読みに来ても固まらないように）
+            foreach (var round in changed) RoundChanged?.Invoke(round);
+        }
+    }
+
+    private bool IsDue(PollRound round) =>
+        round is { IsOpen: true, Question.TimeLimitSeconds: { } limit, OpenedAt: { } opened } && _now() >= opened.AddSeconds(limit);
+
+    /// <summary>制限時間を過ぎた受付を締め切る。アドインが締切を送ってこなくても、時間どおりの時刻で閉じる。</summary>
+    private void ExpireIfDue(List<PollRound> changed)
+    {
+        PollRound? due;
+        lock (_gate) { due = _current is { } current && IsDue(current) ? current : null; }
+        if (due is null) return;
+        _stopVoting?.Invoke();
+        due.Close(due.OpenedAt!.Value.AddSeconds(due.Question.TimeLimitSeconds!.Value));
+        changed.Add(due);
+    }
+
+    private int? SecondsLeft(PollTally tally)
     {
         lock (_gate)
         {
-            switch (request.Type)
-            {
-                case "status":
-                    return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = _current?.Tally() };
-                case "start":
-                    if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
-                    var question = request.Question!;
-                    if (request.Join == true && _current is { IsOpen: true } open && open.Question.Id == question.Id)
-                        return new LinkResponse { Ok = true, Tally = open.Tally() };
-                    try
+            var round = _history.LastOrDefault(r => r.Question.Id == tally.QuestionId && r.Round == tally.Round);
+            if (round is not { IsOpen: true, Question.TimeLimitSeconds: { } limit, OpenedAt: { } opened }) return null;
+            return Math.Max(0, (int)Math.Ceiling((opened.AddSeconds(limit) - _now()).TotalSeconds));
+        }
+    }
+
+    private PollRound? Current()
+    {
+        lock (_gate) { return _current; }
+    }
+
+    private PollRound? Latest(string questionId)
+    {
+        lock (_gate) { return _history.LastOrDefault(r => r.Question.Id == questionId); }
+    }
+
+    private LinkResponse HandleCore(LinkRequest request, List<PollRound> changed)
+    {
+        var current = Current();
+        switch (request.Type)
+        {
+            case "status":
+                return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = current?.Tally() };
+            case "start":
+                if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
+                var question = request.Question!;
+                if (request.Join == true && current is { IsOpen: true } && current.Question.Id == question.Id)
+                    return new LinkResponse { Ok = true, Tally = current.Tally() };
+                try
+                {
+                    _startVoting?.Invoke(question);
+                }
+                catch (DeviceException ex)
+                {
+                    return LinkResponse.Fail(ex.Message);
+                }
+                PollRound next;
+                lock (_gate)
+                {
+                    if (current is { IsOpen: true })
                     {
-                        _startVoting?.Invoke(question);
+                        current.Close(_now());
+                        changed.Add(current);
                     }
-                    catch (DeviceException ex)
-                    {
-                        return LinkResponse.Fail(ex.Message);
-                    }
-                    _current?.Close(_now());
-                    var round = _history.Count(r => r.Question.Id == question.Id) + 1;
-                    _current = new PollRound(question, round, _keypadCount());
-                    _current.Open(_now());
-                    _history.Add(_current);
-                    return new LinkResponse { Ok = true, Tally = _current.Tally() };
-                case "close":
-                    if (_current is null) return LinkResponse.Fail("受付中の質問がありません。");
-                    if (request.QuestionId is { } closing && _current.Question.Id != closing)
-                    {
-                        // 今は別の質問を受け付けている。頼まれた質問はもう閉じているので、その集計だけ返す
-                        return _history.LastOrDefault(r => r.Question.Id == closing) is { } earlier
-                            ? new LinkResponse { Ok = true, Tally = earlier.Tally() }
-                            : LinkResponse.Fail("この質問は、まだ受け付けていません。");
-                    }
-                    if (!_current.IsOpen) return new LinkResponse { Ok = true, Tally = _current.Tally() };
-                    _stopVoting?.Invoke();
-                    _current.Close(_now());
-                    return new LinkResponse { Ok = true, Tally = _current.Tally() };
-                case "tally":
-                    if (request.QuestionId is { } wanted)
-                    {
-                        return _history.LastOrDefault(r => r.Question.Id == wanted) is { } found
-                            ? new LinkResponse { Ok = true, Tally = found.Tally() }
-                            : LinkResponse.Fail("この質問は、まだ受け付けていません。");
-                    }
-                    return _current is null ? LinkResponse.Fail("まだ質問を始めていません。") : new LinkResponse { Ok = true, Tally = _current.Tally() };
-                default:
-                    return LinkResponse.Fail("知らない種類の頼みごとです。");
-            }
+                    next = new PollRound(question, _history.Count(r => r.Question.Id == question.Id) + 1, _keypadCount());
+                    next.Open(_now());
+                    _history.Add(next);
+                    _current = next;
+                    changed.Add(next);
+                }
+                return new LinkResponse { Ok = true, Tally = next.Tally() };
+            case "close":
+                if (current is null) return LinkResponse.Fail("受付中の質問がありません。");
+                if (request.QuestionId is { } closing && current.Question.Id != closing)
+                {
+                    // 今は別の質問を受け付けている。頼まれた質問はもう閉じているので、その集計だけ返す
+                    return Latest(closing) is { } earlier
+                        ? new LinkResponse { Ok = true, Tally = earlier.Tally() }
+                        : LinkResponse.Fail("この質問は、まだ受け付けていません。");
+                }
+                if (!current.IsOpen) return new LinkResponse { Ok = true, Tally = current.Tally() };
+                _stopVoting?.Invoke();
+                current.Close(_now());
+                changed.Add(current);
+                return new LinkResponse { Ok = true, Tally = current.Tally() };
+            case "tally":
+                if (request.QuestionId is { } wanted)
+                {
+                    return Latest(wanted) is { } found
+                        ? new LinkResponse { Ok = true, Tally = found.Tally() }
+                        : LinkResponse.Fail("この質問は、まだ受け付けていません。");
+                }
+                return current is null ? LinkResponse.Fail("まだ質問を始めていません。") : new LinkResponse { Ok = true, Tally = current.Tally() };
+            default:
+                return LinkResponse.Fail("知らない種類の頼みごとです。");
         }
     }
 }

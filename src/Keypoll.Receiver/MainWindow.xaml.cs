@@ -40,6 +40,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ExportVotes_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "投票の結果を書き出す",
+            Filter = "CSV ファイル (*.csv)|*.csv",
+            FileName = $"keypoll-vote-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+        };
+        if (dialog.ShowDialog(this) == true) _vm.ExportVotes(dialog.FileName);
+    }
+
     private void ImportRoster_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog

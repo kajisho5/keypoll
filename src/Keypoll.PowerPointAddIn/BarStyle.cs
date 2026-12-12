@@ -48,6 +48,8 @@ namespace Keypoll.PowerPointAddIn
 
         /// <summary>割合の文字の色（質問スライドの上に結果を出すとき）。</summary>
         public const int PercentRed = 0xE03131;
+        /// <summary>正解の行の割合と「正解」の文字。白地でも読める濃さの緑。</summary>
+        public const int CorrectGreen = 0x2B8A3E;
 
         /// <summary>利用者が色を変えていないときの色。</summary>
         public static int DefaultFor(int style, int index)
