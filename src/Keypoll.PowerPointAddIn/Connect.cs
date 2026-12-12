@@ -1089,7 +1089,7 @@ namespace Keypoll.PowerPointAddIn
                     tally = reply;
                     if (WatchOnly) _closedTallies[questionId] = reply;
                 }
-                else if (tally == null) problem = reply.Ok ? "この質問は、まだ受け付けていません。" : reply.Error.Length > 0 ? reply.Error : "集計を受け取れませんでした。";
+                else if (tally == null) problem = reply.Ok ? "この質問は、まだ受け付けていません。" : "集計を受け取れませんでした。" + reply.Error;
             }
             if (problem == null && tally.IsOpen && WatchOnly && !following) Follow(questionId, () => DrawResult(slide, questionId));
             object question = null;
