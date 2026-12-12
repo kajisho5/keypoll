@@ -88,6 +88,14 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - 通信部品の調べ書き（`VendorReport.cs`）は、Windows に入っている別の部品（scrrun.dll）の定義を読めることだけ自動ビルドで確かめた。メーカーの部品では未確認。
 - 電波の強さの数字の目盛り、接続の種類の数字（USB を 1 としている）、キーパッドが送ってくる文字の形。
 
+### 利用者の環境（利用者から聞いたこと。何度も聞き直さない）
+
+- 今の本番機は Windows 7。旧ソフトはそこで動いている。keypoll（.NET 10）は Windows 7 では動かない（[Microsoft の対応表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)で Windows 7 は対象外）。本番機で keypoll を動かす手順は頼まない。
+- 受信機は1台。PC と LAN ケーブルで 1 対 1 につながっている。
+- 機材は PowerCom の PC-2000 / PC-400 の系統、キーパッドは PC3 / PC4。
+- 利用者は主に iPhone から連絡してくる。Mac は持っていない。
+- 試すための Windows 10 / 11 の PC が手元にあるかは未確認。
+
 ### 利用者に試してもらうこと
 
 - Windows 11 の PC で、README の「PowerPoint で投票を試す手順」。うまくいかないときは `%APPDATA%\keypoll\addin-error.txt` を送ってもらう。
