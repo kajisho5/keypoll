@@ -60,6 +60,9 @@ namespace Keypoll.PowerPointAddIn
         [DispId(2014)]
         void SlideShowEnd([In, MarshalAs(UnmanagedType.IDispatch)] object presentation);
 
+        [DispId(2019)]
+        void SlideShowNextClick([In, MarshalAs(UnmanagedType.IDispatch)] object window, [In, MarshalAs(UnmanagedType.IDispatch)] object effect);
+
         [DispId(2016)]
         void SlideSelectionChanged([In, MarshalAs(UnmanagedType.IDispatch)] object slideRange);
     }
@@ -78,6 +81,7 @@ namespace Keypoll.PowerPointAddIn
         public void SlideShowBegin(object window) => _owner.HandleSlideShowBegin(window);
         public void SlideShowNextSlide(object window) => _owner.HandleSlideShowNextSlide(window);
         public void SlideShowEnd(object presentation) => _owner.HandleSlideShowEnd();
+        public void SlideShowNextClick(object window, object effect) => _owner.HandleSlideShowNextClick(window, effect);
         public void SlideSelectionChanged(object slideRange) => _owner.HandleSlideSelectionChanged(slideRange);
     }
 
@@ -130,6 +134,7 @@ namespace Keypoll.PowerPointAddIn
         private const int MsoAnchorMiddle = 3;
         private const int MsoGradientHorizontal = 1, MsoGradientVertical = 2, MsoPatternWideUpwardDiagonal = 26;
         private const int MsoSegmentLine = 0, MsoEditingAuto = 0;
+        private const int MsoAnimEffectAppear = 1, MsoAnimateLevelNone = 0, MsoAnimTriggerOnPageClick = 1;
         private const int PpLayoutTitleOnly = 11, PpAlignLeft = 1, PpAlignCenter = 2, PpAutoSizeNone = 0;
 
         private static readonly Guid EventsId = new Guid("914934C2-5A91-11CF-8700-00AA0060263B");
@@ -363,7 +368,38 @@ namespace Keypoll.PowerPointAddIn
             SetTag(slide, QuestionSpec.TagKind, spec.KindWord);
             SetTag(slide, QuestionSpec.TagChoices, spec.Choices.ToString(CultureInfo.InvariantCulture));
             SetTag(slide, QuestionSpec.TagMax, spec.Max.ToString(CultureInfo.InvariantCulture));
+            EnsureSteps(slide);
+            if (Tag(slide, QuestionSpec.TagStyle).Length == 0)
+                SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
             ShowSlideInfo(slide);
+            // 答えの下に見本の棒を出す。色を変えたり、置き場所を確かめたりするための物
+            KeepBarColors(slide);
+            ClearDrawn(slide);
+            if (spec.HasChoices && !DrawInPlace(slide, spec, null))
+                SetDetail("答えの行が足りないため、このスライドには棒を出しません。本文に答えを1行ずつ書いてください");
+        }
+
+        /// <summary>
+        /// スライドショーで「ボタンで受付開始、もう一度ボタンで結果表示」になるよう、クリックで進む段取りを2つ入れる。
+        /// 見えない目印の図形にアニメーションを付けておき、PowerPoint がそれを進めたときの出来事で動く。
+        /// </summary>
+        private static void EnsureSteps(object slide)
+        {
+            dynamic s = slide;
+            var has = new HashSet<string>();
+            dynamic shapes = s.Shapes;
+            var total = (int)shapes.Count;
+            for (var i = 1; i <= total; i++) has.Add((string)shapes.Item(i).Tags.Item(QuestionSpec.TagStep) ?? "");
+            foreach (var step in new[] { QuestionSpec.StepStart, QuestionSpec.StepShow })
+            {
+                if (has.Contains(step)) continue;
+                dynamic mark = shapes.AddShape(MsoShapeRectangle, 0f, 0f, 1f, 1f);
+                mark.Fill.Visible = MsoFalse;
+                mark.Line.Visible = MsoFalse;
+                mark.Tags.Add(QuestionSpec.TagStep, step);
+                s.TimeLine.MainSequence.AddEffect(mark, MsoAnimEffectAppear, MsoAnimateLevelNone, MsoAnimTriggerOnPageClick);
+            }
+            SetTag(slide, QuestionSpec.TagStep, "1");
         }
 
         private void ClearQuestion()
@@ -378,6 +414,15 @@ namespace Keypoll.PowerPointAddIn
             tags.Delete(QuestionSpec.TagKind);
             tags.Delete(QuestionSpec.TagChoices);
             tags.Delete(QuestionSpec.TagMax);
+            if (Tag(slide, QuestionSpec.TagStep).Length > 0) tags.Delete(QuestionSpec.TagStep);
+            // 段取りの目印と、アドインが描いた棒を片づける（図形を消すと、付けたアニメーションも消える）
+            ClearDrawn(slide);
+            dynamic shapes = s.Shapes;
+            for (var i = (int)shapes.Count; i >= 1; i--)
+            {
+                dynamic shape = shapes.Item(i);
+                if (((string)shape.Tags.Item(QuestionSpec.TagStep) ?? "").Length > 0) shape.Delete();
+            }
             ShowSlideInfo(slide);
         }
 
@@ -421,7 +466,17 @@ namespace Keypoll.PowerPointAddIn
                 return; // スライドを1枚だけ選んでいないとき
             }
             var questionId = Tag(slide, QuestionSpec.TagResultOf);
-            if (questionId.Length == 0) return;
+            if (questionId.Length == 0)
+            {
+                // 質問スライドなら、答えの下の見本を描き直す
+                var own = ReadSpec(slide, out var ownProblem);
+                if (ownProblem != null || own == null || !own.HasChoices) return;
+                KeepBarColors(slide);
+                SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
+                ClearDrawn(slide);
+                DrawInPlace(slide, own, null);
+                return;
+            }
 
             KeepBarColors(slide);
             SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
@@ -457,6 +512,9 @@ namespace Keypoll.PowerPointAddIn
             var spec = ReadSpec(slide, out var problem);
             if (problem != null) throw new UserProblem(problem);
             if (spec == null) throw new UserProblem("このスライドは質問ではありません。先に「このスライドを質問にする」を押してください。");
+            // 前の結果の棒が残っていれば消してから始める
+            KeepBarColors(slide);
+            ClearDrawn(slide);
             var failure = StartVoting(spec);
             if (failure != null) throw new UserProblem(failure);
         }
@@ -465,6 +523,24 @@ namespace Keypoll.PowerPointAddIn
         {
             var failure = CloseVoting(_activeId);
             if (failure != null) throw new UserProblem(failure);
+            // 質問スライドを映している（選んでいる）なら、その上に結果を出す
+            dynamic app = _app;
+            object slide;
+            try
+            {
+                slide = ShowSlide() ?? ((int)app.Windows.Count > 0 ? (object)app.ActiveWindow.View.Slide : null);
+            }
+            catch (COMException)
+            {
+                slide = null;
+            }
+            catch (UserProblem)
+            {
+                slide = null;
+            }
+            if (slide == null) return;
+            var spec = ReadSpec(slide, out var problem);
+            if (problem == null && spec != null) ShowInPlace(slide, spec);
         }
 
         /// <summary>受付を始める。うまくいかなければ理由を返す。</summary>
@@ -620,6 +696,125 @@ namespace Keypoll.PowerPointAddIn
             }, false);
         }
 
+        /// <summary>
+        /// スライドショーで、クリックで進む段取りが1つ進んだ。
+        /// 質問スライドの目印なら、1つ目で受付を始め、2つ目で締め切って結果を出す。
+        /// </summary>
+        internal void HandleSlideShowNextClick(object window, object effect)
+        {
+            if (effect == null) return;
+            Guard(() =>
+            {
+                dynamic e = effect;
+                var step = (string)e.Shape.Tags.Item(QuestionSpec.TagStep) ?? "";
+                if (step.Length == 0) return;
+                dynamic w = window;
+                object slide = w.View.Slide;
+                var spec = ReadSpec(slide, out var problem);
+                if (problem != null || spec == null) return;
+
+                if (step == QuestionSpec.StepStart)
+                {
+                    if (_activeId == spec.Id) return; // 戻ってもう一度進めただけ
+                    if (_closedTallies.ContainsKey(spec.Id))
+                    {
+                        // うっかり進めて結果を消さない。やり直すときは「受付開始」を押してもらう
+                        SetDetail("締切済みです。やり直すときは「受付開始」を押してください");
+                        return;
+                    }
+                    KeepBarColors(slide);
+                    ClearDrawn(slide);
+                    StartVoting(spec);
+                }
+                else if (step == QuestionSpec.StepShow)
+                {
+                    if (_activeId == spec.Id) CloseVoting(spec.Id);
+                    HideBox();
+                    ShowInPlace(slide, spec);
+                }
+            }, false);
+        }
+
+        /// <summary>締め切った集計があれば、質問スライドの上に結果を出す。</summary>
+        private void ShowInPlace(object slide, QuestionSpec spec)
+        {
+            if (!_closedTallies.TryGetValue(spec.Id, out var tally))
+            {
+                SetDetail("この質問は、まだ受け付けていません");
+                return;
+            }
+            if (!spec.HasChoices) return; // 数字入力と出席確認は、結果スライドに出す
+            KeepBarColors(slide);
+            ClearDrawn(slide);
+            if (DrawInPlace(slide, spec, tally)) SetDetail("結果を出しました　" + Progress(tally));
+            else SetDetail("答えの行が足りないため、このスライドには棒を出せません");
+        }
+
+        /// <summary>
+        /// 質問スライドの答えの下に、棒と割合を描く。tally が null なら見本を描く。
+        /// 答えの行が見つからなければ、何も描かずに false を返す。
+        /// </summary>
+        private static bool DrawInPlace(object slide, QuestionSpec spec, LinkReply tally)
+        {
+            var lines = ReadAnswerLines(slide, spec.Choices, out var rightLimit);
+            if (lines == null) return false;
+            if (tally != null && tally.ChoiceCounts.Length != spec.Choices) return false;
+            var rows = tally == null
+                ? BarLayout.InPlace(lines, rightLimit, BarLayout.Sample(spec.Choices), 0, true)
+                : BarLayout.InPlace(lines, rightLimit, tally.ChoiceCounts, tally.Responded, false);
+            var style = StyleOf(slide);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                var right = DrawBar(slide, row, style, i, ColorOf(slide, style, i));
+                var place = row.PercentBox;
+                place.Left = Math.Max(place.Left, right + row.PercentFontSize * 0.4f);
+                dynamic percent = AddText(slide, place, row.PercentText, row.PercentFontSize, MsoAnchorMiddle, PpAlignLeft);
+                percent.TextFrame.WordWrap = MsoFalse;
+                percent.TextFrame.TextRange.Font.Bold = MsoTrue;
+                percent.TextFrame.TextRange.Font.Color.RGB = BarColor.ToOle(BarColor.PercentRed);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// 質問スライドの本文から、答えの行の場所を読む。題名とアドインが描いた図形を除いて、
+        /// 段落がいちばん多い文字の枠を本文とみなす。段落が答えの数より多いときは、下から数えた分を答えとする
+        /// （上の行は質問文とみなす）。足りなければ null を返す。
+        /// </summary>
+        private static List<AnswerLine> ReadAnswerLines(object slide, int count, out float rightLimit)
+        {
+            rightLimit = 0f;
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            var titleName = (int)shapes.HasTitle != MsoFalse ? (string)shapes.Title.Name : null;
+            List<AnswerLine> best = null;
+            var total = (int)shapes.Count;
+            for (var i = 1; i <= total; i++)
+            {
+                dynamic shape = shapes.Item(i);
+                if ((int)shape.HasTextFrame == MsoFalse) continue;
+                if (titleName != null && (string)shape.Name == titleName) continue;
+                if ((string)shape.Tags.Item(QuestionSpec.TagDrawn) == "1") continue;
+                if (((string)shape.Tags.Item(QuestionSpec.TagStep) ?? "").Length > 0) continue;
+                dynamic range = shape.TextFrame.TextRange;
+                var lines = new List<AnswerLine>();
+                var paragraphs = (int)range.Paragraphs().Count;
+                for (var p = 1; p <= paragraphs; p++)
+                {
+                    dynamic paragraph = range.Paragraphs(p, 1);
+                    if (((string)paragraph.Text ?? "").Trim().Length == 0) continue;
+                    lines.Add(new AnswerLine((float)paragraph.BoundLeft, (float)paragraph.BoundTop, (float)paragraph.BoundHeight, (float)paragraph.Font.Size));
+                }
+                if (lines.Count < count || (best != null && lines.Count <= best.Count)) continue;
+                best = lines;
+                rightLimit = (float)shape.Left + (float)shape.Width;
+            }
+            if (best == null) return null;
+            if (best.Count > count) best = best.GetRange(best.Count - count, count);
+            return best;
+        }
+
         internal void HandleSlideShowEnd()
         {
             Guard(() =>
@@ -662,7 +857,22 @@ namespace Keypoll.PowerPointAddIn
             }
             if (spec != null)
             {
-                StartVoting(spec); // うまくいかないときの知らせは StartVoting の中で出している
+                if (Tag(slide, QuestionSpec.TagStep).Length == 0)
+                {
+                    // 段取りの入っていない質問（前のバージョンで作った物）は、入ったらすぐ受付を始める
+                    StartVoting(spec); // うまくいかないときの知らせは StartVoting の中で出している
+                    return;
+                }
+                // ボタンで受付を始める質問。このスライドショーで締め切った結果があれば出し直し、
+                // 無ければ、前から残っている棒や見本を消して待つ
+                if (_closedTallies.ContainsKey(spec.Id))
+                {
+                    ShowInPlace(slide, spec);
+                    return;
+                }
+                KeepBarColors(slide);
+                ClearDrawn(slide);
+                SetDetail("ボタンで受付を始めます");
                 return;
             }
             var resultOf = Tag(slide, QuestionSpec.TagResultOf);
@@ -906,6 +1116,7 @@ namespace Keypoll.PowerPointAddIn
                     break;
                 }
                 case BarStyle.Solid3D:
+                case BarStyle.ColorfulSolid:
                 {
                     dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
                     shape.Fill.TwoColorGradient(MsoGradientHorizontal, 1);
@@ -1065,6 +1276,11 @@ namespace Keypoll.PowerPointAddIn
             else if (spec != null)
             {
                 SetSlideInfo("このスライド：質問（" + spec.Describe() + "）");
+                if (Tag(slide, QuestionSpec.TagStyle).Length > 0)
+                {
+                    _style = StyleOf(slide);
+                    Invalidate(Ribbon.BarStyle);
+                }
                 _kind = spec.Kind;
                 if (spec.HasChoices) _choices = spec.Choices;
                 Invalidate(Ribbon.Kind);

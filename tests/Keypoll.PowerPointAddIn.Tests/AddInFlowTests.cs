@@ -69,6 +69,14 @@ namespace Keypoll.PowerPointAddIn.Tests
             _addIn.HandleSlideShowNextSlide(show);
         }
 
+        /// <summary>質問スライドで、クリックで進む段取りを1つ進める（PowerPoint が出来事を送るのと同じ）。</summary>
+        private void Click(FakeWindow show, FakeSlide slide, string step)
+        {
+            var effect = slide.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == step);
+            Assert.Contains(effect.Shape, slide.Shapes.All);
+            _addIn.HandleSlideShowNextClick(show, effect);
+        }
+
         private void EndShow()
         {
             _app.SlideShowWindows.Clear();
@@ -135,6 +143,10 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Equal(id, slide.Tags.Item("KEYPOLL_ID"));
             Assert.Equal("singleChoice", slide.Tags.Item("KEYPOLL_KIND"));
             Assert.Equal("1", slide.Tags.Item("KEYPOLL_MAX"));
+            // クリックで進む段取り（受付開始、結果表示）は、押し直しても2つのまま
+            Assert.Equal("1", slide.Tags.Item("KEYPOLL_STEP"));
+            Assert.Equal(new[] { "start", "show" }, slide.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
+            Assert.Empty(slide.Drawn); // 答えの行が無いスライドには、棒を出さない
 
             Press(Ribbon.AddResult);
 
@@ -145,7 +157,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Equal(id, result.Tags.Item("KEYPOLL_RESULT_OF"));
             Assert.Equal("好きな季節は？", result.Shapes.Title.TextFrame.TextRange.Text);
             // 編集の画面には見本が出る：6つの答えに、名前・棒・割合が1つずつ（本文が無いので番号だけ）
-            Assert.Equal("1", result.Tags.Item("KEYPOLL_STYLE"));
+            Assert.Equal("15", result.Tags.Item("KEYPOLL_STYLE")); // 標準は、答えごとに色・立体
             Assert.Equal(18, result.Drawn.Count());
             Assert.All(Enumerable.Range(1, 6), n => Assert.Single(result.Bars(n)));
             var sampleTexts = result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToList();
@@ -169,6 +181,57 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Empty(_messages);
             Assert.Equal("", slide.Tags.Item("KEYPOLL_ID"));
             Assert.Equal("", slide.Tags.Item("KEYPOLL_KIND"));
+            Assert.Equal("", slide.Tags.Item("KEYPOLL_STEP"));
+            Assert.DoesNotContain(slide.Shapes.All, s => s.Tags.Item("KEYPOLL_STEP").Length > 0); // 段取りの目印も片づける
+        }
+
+        [Fact]
+        public void 質問スライドの答えの下に見本の棒を出し_デザインを替えられ_やめると片づける()
+        {
+            var slide = NewSlide("好きな季節は？");
+            var body = slide.Shapes.AddBody("Q：好きな季節はどれですか\r①春\r②夏\r③秋\r④冬");
+            Select(slide);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+
+            Press(Ribbon.MakeQuestion);
+
+            Assert.Empty(_messages);
+            Assert.Equal("15", slide.Tags.Item("KEYPOLL_STYLE"));
+            // 本文の下から4行が答え。それぞれの行のすぐ下、次の行とのすき間に棒が入る
+            for (var n = 1; n <= 4; n++)
+            {
+                var bar = Assert.Single(slide.Bars(n));
+                var lineTop = body.Top + body.LinePitch * n; // 1行目は質問文
+                Assert.True(bar.Top >= lineTop + 24f, "棒が答えの文字に重なっています");
+                Assert.True(bar.Top + bar.Height <= lineTop + body.LinePitch + 0.01f, "棒が次の行に重なっています");
+                Assert.Equal(body.Left, bar.Left);
+                Assert.Equal(BarColor.ToOle(BarColor.DefaultFor(BarStyle.ColorfulSolid, n - 1)), bar.Fill.ForeColor.RGB);
+            }
+            var percents = slide.Drawn.Where(s => s.Kind == "text").ToList();
+            Assert.Equal(4, percents.Count); // 答えの名前は書き足さない（スライドに書いてある）
+            Assert.All(percents, t => Assert.Equal(BarLayout.SamplePercent, t.TextFrame.TextRange.Text));
+            Assert.All(percents, t => Assert.Equal(BarColor.ToOle(BarColor.PercentRed), t.TextFrame.TextRange.Font.Color.RGB));
+            Assert.All(slide.Drawn, s => Assert.InRange(s.Left + s.Width, 0f, body.Left + body.Width + 0.01f));
+            Assert.Equal("Q：好きな季節はどれですか\r①春\r②夏\r③秋\r④冬", body.TextFrame.TextRange.Text); // 本文には触らない
+
+            // 質問スライドを選んだまま、棒のデザインと色を変える
+            slide.Bars(3)[0].Fill.ForeColor.RGB = BarColor.ToOle(0x123456);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Round - 1);
+            Assert.Equal("2", slide.Tags.Item("KEYPOLL_STYLE"));
+            Assert.Equal("123456", slide.Tags.Item("KEYPOLL_COLOR_3"));
+            Assert.Equal(BarColor.ToOle(0x123456), Assert.Single(slide.Bars(3)).Fill.ForeColor.RGB);
+            Assert.Equal(8, slide.Drawn.Count()); // 描き直しても増えない
+
+            // もう一度「質問にする」を押しても、見本と段取りは増えない
+            Press(Ribbon.MakeQuestion);
+            Assert.Equal(8, slide.Drawn.Count());
+            Assert.Equal(2, slide.Shapes.All.Count(s => s.Tags.Item("KEYPOLL_STEP").Length > 0));
+
+            Press(Ribbon.ClearQuestion);
+            Assert.Empty(_messages);
+            Assert.Empty(slide.Drawn);
+            Assert.DoesNotContain(slide.Shapes.All, s => s.Tags.Item("KEYPOLL_STEP").Length > 0);
+            Assert.Contains(body, slide.Shapes.All);
         }
 
         [Fact]
@@ -309,6 +372,9 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.False(LinkPipe.Send(QuestionSpec.StatusJson).Ok, "テストの前から受信機アプリが動いています。止めてから実行してください。");
             var show = StartShow();
             GoTo(show, question);
+            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail)); // 入っただけでは始めない
+            Assert.Empty(question.Drawn); // 編集のときの見本は、スライドショーでは消す
+            Click(show, question, "start");
             Assert.Equal("受付を始められませんでした", Label(Ribbon.Detail));
             GoTo(show, result);
             Assert.Equal("結果を出せませんでした", Label(Ribbon.Detail));
@@ -326,22 +392,49 @@ namespace Keypoll.PowerPointAddIn.Tests
 
             show = StartShow();
             GoTo(show, question);
+            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail));
+            Click(show, question, "show"); // 始める前に結果のボタンまで進んでも、何も出さない
+            Assert.Equal("この質問は、まだ受け付けていません", Label(Ribbon.Detail));
+            Assert.Empty(question.Drawn);
+            Click(show, question, "start");
             Assert.StartsWith("受付中　0 / ", Label(Ribbon.Detail));
+            Assert.Empty(question.Drawn); // 受付中は棒を出さない
             var eligible = int.Parse(Label(Ribbon.Detail).Split('/')[1].Replace("台", "").Trim(), CultureInfo.InvariantCulture);
             Assert.True(eligible > 0);
 
             // 練習モードの架空の投票が、0.4 秒ごとの集計で増えていく
             PollUntil(() => Responded(Label(Ribbon.Detail)) >= 10, "回答数が増えませんでした");
 
-            GoTo(show, result);
-
+            // もう一度ボタンを押すと、締め切って、質問スライドの答えの下に結果が出る
+            Click(show, question, "start"); // 戻って進め直しても、受付をやり直さない
+            Click(show, question, "show");
             Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
             var responded = Responded(Label(Ribbon.Detail));
             Assert.True(responded >= 10);
+            var closed = LinkPipe.Send(QuestionSpec.TallyJson);
+            Assert.True(closed.Ok, closed.Error);
+            Assert.False(closed.IsOpen);
+            Assert.Equal(responded, closed.Responded);
+            var placed = Enumerable.Range(1, 4).Select(n => Assert.Single(question.Bars(n))).ToList();
+            Assert.Equal(closed.ChoiceCounts.Select(c => BarLayout.Percent(c, responded)).ToArray(),
+                question.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToArray());
+            var most = Array.IndexOf(closed.ChoiceCounts, closed.ChoiceCounts.Max());
+            Assert.All(placed, b => Assert.True(b.Width <= placed[most].Width + 0.01f)); // いちばん多い答えがいちばん長い
+            // 締め切ったあとに「開始」の段取りがもう一度来ても、結果を消さない
+            Click(show, question, "start");
+            Assert.Equal("締切済みです。やり直すときは「受付開始」を押してください", Label(Ribbon.Detail));
+            Assert.Equal(4, question.Drawn.Count(s => s.Kind == "text"));
+            Assert.False(LinkPipe.Send(QuestionSpec.TallyJson).IsOpen);
+
+            GoTo(show, result);
+
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+            Assert.Equal(responded, Responded(Label(Ribbon.Detail)));
             Assert.Contains(userShape, result.Shapes.All); // 利用者が置いた図形は消さない
             var bars = Enumerable.Range(1, 4).Select(n => Assert.Single(result.Bars(n))).ToList();
             Assert.All(bars, b => Assert.Equal(0, b.Line.Visible));
-            Assert.All(bars, b => Assert.Equal(BarColor.ToOle(BarColor.Blue), b.Fill.ForeColor.RGB));
+            Assert.Equal(Enumerable.Range(0, 4).Select(i => BarColor.ToOle(BarColor.DefaultFor(BarStyle.Default, i))).ToArray(),
+                bars.Select(b => b.Fill.ForeColor.RGB).ToArray());
             var texts = result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToList();
             Assert.DoesNotContain(texts, t => t.Contains("受け取れません"));
             // 答えの名前は、質問スライドの本文から読む
@@ -367,6 +460,11 @@ namespace Keypoll.PowerPointAddIn.Tests
             var drawnBefore = result.Drawn.Count();
             GoTo(show, result);
             Assert.Equal(drawnBefore, result.Drawn.Count());
+
+            // 質問スライドに戻ると、このスライドショーで締め切った結果を出し直す
+            GoTo(show, question);
+            Assert.Equal(4, question.Drawn.Count(s => s.Kind == "text"));
+            Assert.All(Enumerable.Range(1, 4), n => Assert.Single(question.Bars(n)));
 
             // 最後の「スライドショーの終わり」の画面
             GoTo(show, null);

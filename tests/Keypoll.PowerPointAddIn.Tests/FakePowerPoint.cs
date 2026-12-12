@@ -22,6 +22,7 @@ namespace Keypoll.PowerPointAddIn.Tests
     {
         public float Size { get; set; }
         public int Bold { get; set; }
+        public FakeColor Color { get; } = new FakeColor();
     }
 
     public sealed class FakeColor
@@ -31,6 +32,7 @@ namespace Keypoll.PowerPointAddIn.Tests
 
     public sealed class FakeFill
     {
+        public int Visible { get; set; } = -1;
         /// <summary>テストで見分けるための塗り方（solid、gradient、pattern）。</summary>
         public string Kind { get; private set; } = "";
         public FakeColor ForeColor { get; } = new FakeColor();
@@ -92,8 +94,35 @@ namespace Keypoll.PowerPointAddIn.Tests
     public sealed class FakeTextRange
     {
         public string Text { get; set; } = "";
-        public FakeFont Font { get; } = new FakeFont();
+        public FakeFont Font { get; internal set; } = new FakeFont();
         public FakeParagraphFormat ParagraphFormat { get; } = new FakeParagraphFormat();
+
+        /// <summary>この文字が入っている図形。段落の場所を答えるのに使う。</summary>
+        internal FakeShape Owner;
+
+        // 段落の場所。本物では文字の並びから決まる。ここでは、図形の上から同じ間隔で並んでいるものとする
+        public int Count { get; private set; } = 1;
+        public float BoundLeft { get; private set; }
+        public float BoundTop { get; private set; }
+        public float BoundWidth { get; private set; }
+        public float BoundHeight { get; private set; }
+
+        /// <summary>引数なしなら段落ぜんぶ（数だけ分かる）。番号を付ければ、その段落。</summary>
+        public FakeTextRange Paragraphs(int start = -1, int length = -1)
+        {
+            var parts = Text.Split('\r');
+            if (start < 0) return new FakeTextRange { Text = Text, Font = Font, Owner = Owner, Count = parts.Length };
+            return new FakeTextRange
+            {
+                Text = parts[start - 1],
+                Font = Font,
+                Owner = Owner,
+                BoundLeft = Owner.Left,
+                BoundTop = Owner.Top + Owner.LinePitch * (start - 1),
+                BoundWidth = Owner.Width,
+                BoundHeight = Font.Size * 1.2f,
+            };
+        }
     }
 
     public sealed class FakeTextFrame
@@ -106,6 +135,34 @@ namespace Keypoll.PowerPointAddIn.Tests
         public float MarginBottom { get; set; }
         public int VerticalAnchor { get; set; }
         public FakeTextRange TextRange { get; } = new FakeTextRange();
+    }
+
+    public sealed class FakeEffect
+    {
+        internal FakeEffect(FakeShape shape)
+        {
+            Shape = shape;
+        }
+
+        public FakeShape Shape { get; }
+    }
+
+    public sealed class FakeSequence
+    {
+        public List<FakeEffect> Effects { get; } = new List<FakeEffect>();
+        public int Count => Effects.Count;
+
+        public FakeEffect AddEffect(FakeShape shape, int effectId, int level, int trigger)
+        {
+            var effect = new FakeEffect(shape);
+            Effects.Add(effect);
+            return effect;
+        }
+    }
+
+    public sealed class FakeTimeLine
+    {
+        public FakeSequence MainSequence { get; } = new FakeSequence();
     }
 
     public sealed class FakeLine
@@ -123,6 +180,7 @@ namespace Keypoll.PowerPointAddIn.Tests
         {
             _owner = owner;
             Kind = kind;
+            TextFrame.TextRange.Owner = this;
             Left = left;
             Top = top;
             Width = width;
@@ -142,6 +200,8 @@ namespace Keypoll.PowerPointAddIn.Tests
         public FakeShadow Shadow { get; } = new FakeShadow();
         public FakeAdjustments Adjustments { get; } = new FakeAdjustments();
         public string Name { get; internal set; } = "";
+        /// <summary>テスト用：本文の段落の間隔（ポイント）。</summary>
+        internal float LinePitch = 60f;
         public int HasTextFrame => -1;
         public void Delete() => _owner.Remove(this);
     }
@@ -177,8 +237,9 @@ namespace Keypoll.PowerPointAddIn.Tests
         /// <summary>利用者が書いた本文（箇条書き）。</summary>
         internal FakeShape AddBody(string text)
         {
-            var body = Keep(new FakeShape(this, "body", 0, 0, 100, 100));
+            var body = Keep(new FakeShape(this, "body", 80, 150, 800, 360));
             body.TextFrame.TextRange.Text = text;
+            body.TextFrame.TextRange.Font.Size = 24f;
             return body;
         }
 
@@ -204,6 +265,7 @@ namespace Keypoll.PowerPointAddIn.Tests
         public FakePresentation Parent { get; }
         public FakeTags Tags { get; } = new FakeTags();
         public FakeShapes Shapes { get; } = new FakeShapes();
+        public FakeTimeLine TimeLine { get; } = new FakeTimeLine();
         public int SlideIndex => Parent.Slides.IndexOf(this);
 
         public IEnumerable<FakeShape> Drawn => Shapes.All.Where(s => s.Tags.Item("KEYPOLL_DRAWN") == "1");

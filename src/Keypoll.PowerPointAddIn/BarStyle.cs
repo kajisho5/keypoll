@@ -9,14 +9,15 @@ namespace Keypoll.PowerPointAddIn
     internal static class BarStyle
     {
         public const int Square = 1, Round = 2, Gradient = 3, LineAndDot = 4, Blocks = 5, Stripes = 6, Arrow = 7,
-            Outline = 8, Shadow = 9, Solid3D = 10, Slant = 11, ColorfulRound = 12, Dots = 13, ThinLine = 14;
+            Outline = 8, Shadow = 9, Solid3D = 10, Slant = 11, ColorfulRound = 12, Dots = 13, ThinLine = 14, ColorfulSolid = 15;
 
-        public const int Default = Square;
+        /// <summary>標準は、旧ソフトの結果画面に近い形。</summary>
+        public const int Default = ColorfulSolid;
 
         public static readonly string[] Labels =
         {
             "角ばり・単色", "角丸", "グラデーション", "線と丸", "ブロック区切り", "しま模様", "矢印型",
-            "枠線つき・淡い塗り", "影つき", "立体", "斜めカット", "答えごとに色・角丸", "丸の列", "細い線",
+            "枠線つき・淡い塗り", "影つき", "立体", "斜めカット", "答えごとに色・角丸", "丸の列", "細い線", "答えごとに色・立体",
         };
 
         public static int Count => Labels.Length;
@@ -39,9 +40,21 @@ namespace Keypoll.PowerPointAddIn
             0x1F5F8B, 0xD9480F, 0x2F9E44, 0xE8A100, 0x7048A8, 0x0C8599, 0xC2255C, 0x5C7C0A, 0x495057, 0xA0522D,
         };
 
+        /// <summary>旧ソフトの結果画面に近い、はっきりした色。</summary>
+        private static readonly int[] BrightPalette =
+        {
+            0x2DB84D, 0xE03131, 0x22B8CF, 0xF2C811, 0x3B5BDB, 0x9C36B5, 0xF76707, 0x868E96, 0x0CA678, 0xD6336C,
+        };
+
+        /// <summary>割合の文字の色（質問スライドの上に結果を出すとき）。</summary>
+        public const int PercentRed = 0xE03131;
+
         /// <summary>利用者が色を変えていないときの色。</summary>
-        public static int DefaultFor(int style, int index) =>
-            style == BarStyle.ColorfulRound ? Palette[index % Palette.Length] : Blue;
+        public static int DefaultFor(int style, int index)
+        {
+            if (style == BarStyle.ColorfulSolid) return BrightPalette[index % BrightPalette.Length];
+            return style == BarStyle.ColorfulRound ? Palette[index % Palette.Length] : Blue;
+        }
 
         /// <summary>白に寄せた淡い色（0 でそのまま、1 で白）。</summary>
         public static int Tint(int color, double amount) => Mix(color, 0xFFFFFF, amount);

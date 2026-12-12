@@ -27,7 +27,14 @@ namespace Keypoll.PowerPointAddIn
         public const string TagResultOf = "KEYPOLL_RESULT_OF";
         /// <summary>アドインが描いた図形に付ける。描き直すときに、この印の図形だけを消す。</summary>
         public const string TagDrawn = "KEYPOLL_DRAWN";
-        /// <summary>結果スライドの、棒のデザインの番号。</summary>
+        /// <summary>
+        /// 質問スライドに「ボタンで受付開始、もう一度ボタンで結果表示」の段取りを入れてある印（値は 1）。
+        /// 段取りの目印の図形にも同じ名前で付ける（値は start か show）。
+        /// </summary>
+        public const string TagStep = "KEYPOLL_STEP";
+        public const string StepStart = "start";
+        public const string StepShow = "show";
+        /// <summary>結果スライドの、棒のデザインの番号。質問スライドの上に結果を出すときは、質問スライドにも付ける。</summary>
         public const string TagStyle = "KEYPOLL_STYLE";
         /// <summary>棒の図形に付ける、何番目の答えの棒かの印（1 から）。</summary>
         public const string TagBar = "KEYPOLL_BAR";
