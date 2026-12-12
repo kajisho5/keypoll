@@ -49,6 +49,8 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - 2つのソフトの間は、名前付きパイプ `keypoll-link` で、1行に JSON を1つ送り合う。頼みごとは `status` `start` `close` `tally` の4種類。
 - アドインは PowerPoint を `dynamic` で操作し、Office の部品は参照しない。使う機能の名前と番号は Microsoft の定義（NuGet の `Microsoft.Office.Interop.PowerPoint`、`MicrosoftOfficeCore`、`Microsoft.VisualStudio.Interop`）で確かめてある。新しい機能を使うときは、`FakePowerPoint.cs` にも同じ名前で足す。
 - アドインのファイル：`Connect.cs`（本体）、`Ribbon.cs`（タブの定義）、`QuestionSpec.cs`（スライドのタグ）、`BarStyle.cs`（棒のデザイン、色、答えの名前の読み取り）、`BarLayout.cs`（結果の置き場所）、`CountBox.cs`（発表者画面の回答数）、`LinkPipe.cs`（通信）。
+- 旧ソフトの利用許諾は、逆コンパイルと解析を「書面の同意なし」では禁じている。利用者から「販売元の会社はもう無い」と聞き、利用者の判断で、旧ソフトのプログラム（.NET の部分）を読んで通信部品の呼び方を確かめた（2026-12-12）。読んだ中身はリポに入れない。分かった事実（設定の値、読み方）だけを使う。
+- キーパッドが送る内容を集計が読める形にそろえる処理は `src/Keypoll.Core/VendorKeyValue.cs`。
 - 通信部品の調べ書きは `src/Keypoll.Receiver/VendorReport.cs`（`keypoll.exe --vendor-report フォルダ 部品 書き出し先` でも動く）。つなぎ方の番号とアドレスの確かめは `src/Keypoll.Core/ReceiverConnection.cs`。
 - アドインを入れる処理は `src/Keypoll.Receiver/AddInInstaller.cs`。DLL を `%APPDATA%\keypoll\addin` に写し、利用者ごとのレジストリ（HKCU）に書く。
 
@@ -72,7 +74,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 
 1. 利用者に本物の PowerPoint で試してもらい、`addin-error.txt` と気づいた点をもらって直す。
 2. 設計書にあって、まだ無い物：正解の設定、制限時間のタイマー、円グラフ、結果の保存と書き出し（CSV、Excel）、「受信機アプリを起動」ボタン、質問ごとの「手動で受付を始める」指定。
-3. 実機での投票の受け取り（`SunVoteDevice.StartVoting`）と、LAN 接続の仕上げ。どちらも、利用者から `vendor-report-日時.txt`（通信部品の機能の定義と、旧ソフトの設定ファイルの中身）が届いてから作る。通信部品の定義はこちらの手元に無く、メーカーの SDK も公開されていない（問い合わせ制）。推測では書かない。
+3. 実機での確かめ（LAN 接続、機器チェック、投票の受け取り）。利用者に Windows 10 / 11 の PC で試してもらい、記録ファイルをもらって直す。通信部品の定義は旧ソフトのインストーラー（利用者から受け取った物）の `Interop.SunVote.dll` の宣言から読んだ。設定の値と読み方は旧ソフトのプログラムで確かめた。
 
 ### 未確認のこと
 
@@ -83,8 +85,8 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - ダウンロードした zip から入れたアドインが、Windows の「インターネットから取得」の印で止められないか（写しを作り直して印を外す作りにはしてある）。
 - 利用者名に日本語や空白がある PC での、アドインの読み込み。
 - 実機の受信機との通信すべて（`SunVoteDevice.cs`、`VendorLibrary.cs`）。こちらに Windows と受信機が無いため、一度も動かしていない。
-- 実機での投票の受け取りは未実装（`SunVoteDevice.StartVoting` は「まだ作っていない」と返す）。通信部品の `Choices` などの機能を使う想定だが、引数と番号が分からない。
-- LAN 接続（バージョン 0.7.0 で「設定」に足したお試し）。通信部品の `Open` に、つなぎ方 2 と、利用者が入れたアドレスをそのまま渡している。この渡し方が合っているかは未確認。利用者の受信機は1台で、PC と LAN ケーブルで直結。
+- 実機での投票の受け取り（バージョン 0.8.0）。選ぶ質問は `Choices`、数字入力は `Number`、出席確認は `SignIn` を使い、`Start()` `Stop()` と出来事 `KeyStatus`（番号 201）でやり取りする。設定の値は旧ソフトと同じ（1つ選ぶ：`Choices` に `OptionsMode=1`（数字）`ModifyMode=1` `LessEnabled=0` `Options=選択肢の数` `OptionalN=1` `StartMode=1`。複数選ぶと数字入力：`Number` に `Mode=0` `ModifyMode=1` `StartMode=1`。出席確認：`SignIn` に `Mode=0` `StartMode=1`）。`KeyValue` は、数字ならそのまま、英字なら A=1 と読む（旧ソフトと同じ。`VendorKeyValue.cs`）。複数選んだときに実機が送る形（「135」か別の形か）は未確認。機器チェック（`HardwareMonitor`）と同時に動かせるかも未確認。
+- LAN 接続。通信部品の `BaseIP` に受信機の IP アドレスを入れてから、`Open(2, 受信機の番号)` を呼ぶ（旧ソフトと同じ順。その前に `ProtocolType=0`）。`BaseOnLine` の状態は 1=つながった、0=切れた、-1=つなぎ方の間違い、-2=受信機の間違い、-3=差し込み口の間違い。実機では未確認。旧ソフトに付いてくる設定の初期値は、受信機の番号 1、アドレス 200.200.100.251。利用者の本番機の値は未確認。利用者の受信機は1台で、PC と LAN ケーブルで直結。
 - 通信部品の調べ書き（`VendorReport.cs`）は、Windows に入っている別の部品（scrrun.dll）の定義を読めることだけ自動ビルドで確かめた。メーカーの部品では未確認。
 - 電波の強さの数字の目盛り、接続の種類の数字（USB を 1 としている）、キーパッドが送ってくる文字の形。
 
@@ -99,6 +101,6 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 ### 利用者に試してもらうこと
 
 - Windows 11 の PC で、README の「PowerPoint で投票を試す手順」。うまくいかないときは `%APPDATA%\keypoll\addin-error.txt` を送ってもらう。
-- Windows 11 の PC で、「設定」→「旧ソフトのインストーラーから通信部品を取り込む」→「通信部品の調べ書きを書き出す」。できた `vendor-report-日時.txt` を送ってもらう（最優先）。
-- Windows 11 の PC で、受信機をつないで「設定」→「実機の受信機」（LAN ケーブルなら「LAN（お試し）」とアドレス）→「全台をチェック」。そのあと「記録ファイルの場所を開く」で出たファイルを送ってもらう。
+- 本番機（Windows 7）から、旧ソフトの設定ファイル `BaseList.ini` と `System.ini` を写して送ってもらう（写すだけ。何も動かさない）。受信機の番号とアドレスが分かる。
+- Windows 11 の PC で、受信機をつないで「設定」→「通信部品を取り込む」→「実機の受信機」（LAN ケーブルなら「LAN」と IP アドレス）→「全台をチェック」→ PowerPoint から投票。そのあと「記録ファイルの場所を開く」で出たファイルを送ってもらう。
 - 本番で使っている PC では試さない。

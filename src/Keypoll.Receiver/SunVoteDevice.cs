@@ -7,7 +7,8 @@ namespace Keypoll.Receiver;
 /// <summary>
 /// SunVote 社の通信部品（PC に登録済みの COM 部品）を通して実機の受信機につなぐ。
 /// 部品そのものはこのソフトに含めない。旧ソフトが入っている PC で動く。
-/// 注意：実機での動作は未確認。呼び出しの形は部品の定義から読み取ったもの。
+/// 注意：実機での動作は未確認。呼び出しの形（機能の名前、引数、番号）は部品の定義から読み取ったもの。
+/// 設定に入れる値と、状態の数字の読み方は、旧ソフトが通信部品を呼んでいる所と同じにしてある。
 /// </summary>
 public sealed class SunVoteDevice : IKeypadDevice
 {
@@ -18,9 +19,19 @@ public sealed class SunVoteDevice : IKeypadDevice
     private static readonly Guid IidHardwareMonitorEvents = new("DED4F2D7-C8C2-43AB-91AC-7264DE5058AE");
     private const int DispIdBaseOnLine = 201;
     private const int DispIdKeyStatus = 201;
+    // 投票の受け取り。選ぶ質問は Choices、数字入力は Number、出席確認は SignIn
+    private static readonly Guid ClsidChoices = new("9756316C-F70F-4CED-9351-E423EA443F65");
+    private static readonly Guid IidChoicesEvents = new("85A6FBF6-B7A9-4729-9370-9B0076F1CAE2");
+    private static readonly Guid ClsidNumber = new("C9777C87-6480-4C2A-BAD7-CF3A3B9B643A");
+    private static readonly Guid IidNumberEvents = new("10CDF9B9-E824-4135-B41A-13E88FB10011");
+    private static readonly Guid ClsidSignIn = new("9C74A8C8-0F87-40EF-9AD3-D38247D71F32");
+    private static readonly Guid IidSignInEvents = new("9CBC4D22-5054-4394-806F-6ECE133C09FF");
+    private const int DispIdVoteKeyStatus = 201;
 
     private delegate void BaseOnLineHandler(int baseId, int baseState);
     private delegate void KeyStatusHandler(string baseTag, int keyId, int inputStatus, int chargeStatus, double batteryVoltage, int rfIntensity);
+    private delegate void AnswerHandler(string baseTag, int keyId, string keyValue, double keyTime);
+    private delegate void SignInHandler(string baseTag, int keyId, int valueType, string keyValue);
 
     private readonly int _baseId;
     private readonly int _mode;
@@ -29,14 +40,26 @@ public sealed class SunVoteDevice : IKeypadDevice
     private readonly string? _vendorFolder;
     private readonly BaseOnLineHandler _onBase;
     private readonly KeyStatusHandler _onKey;
+    private readonly AnswerHandler _onAnswer;
+    private readonly SignInHandler _onSignIn;
+    private readonly Action<Action> _onOwnerThread;
+    private object? _voting;
+    private Guid _votingEvents;
+    private Delegate? _votingHandler;
+    private QuestionKind _votingKind;
     private object? _connection;
     private object? _monitor;
 
     /// <param name="vendorFolder">通信部品（SunVote.dll）があるフォルダ。null なら PC に登録済みの部品を使う。</param>
     /// <param name="mode">つなぎ方。旧ソフトの設定ファイルでは 0=シリアル、1=USB、2=ネットワーク。</param>
     /// <param name="address">LAN でつなぐときの受信機のアドレス。</param>
-    public SunVoteDevice(int baseId, CommLog log, string? vendorFolder = null, int mode = ReceiverConnection.Usb, string address = "")
+    /// <param name="onOwnerThread">通信部品を作ったスレッドで処理を動かす手段。通信部品はほかのスレッドから呼べないため。null ならその場で動かす。</param>
+    public SunVoteDevice(int baseId, CommLog log, string? vendorFolder = null, int mode = ReceiverConnection.Usb, string address = "",
+        Action<Action>? onOwnerThread = null)
     {
+        _onOwnerThread = onOwnerThread ?? (action => action());
+        _onAnswer = OnAnswer;
+        _onSignIn = OnSignIn;
         _baseId = baseId;
         _mode = mode;
         _address = address;
@@ -52,28 +75,137 @@ public sealed class SunVoteDevice : IKeypadDevice
     public int? DefaultRfWarnBelow => null;
     public event Action<KeypadReading>? ReadingReceived;
     public event Action<bool, string>? ConnectionChanged;
-#pragma warning disable CS0067 // 実機の投票の受け取りを作るまで使わない
     public event Action<KeyPress>? KeyPressed;
-#pragma warning restore CS0067
 
-    public void StartVoting(Question question) =>
-        throw new DeviceException("実機での投票の受け取りは、まだ作っていません。受信機アプリの「設定」で練習モードにして試してください。");
+    public void StartVoting(Question question) => _onOwnerThread(() => StartVotingCore(question));
 
-    public void StopVoting() { }
+    public void StopVoting() => _onOwnerThread(StopVotingCore);
+
+    private void StartVotingCore(Question question)
+    {
+        if (_connection is null) throw new DeviceException("受信機につながっていません。先に「接続」を押してください。");
+        StopVotingCore();
+        try
+        {
+            object voting;
+            Guid events;
+            Delegate handler;
+            switch (question.Kind)
+            {
+                // 設定の値は、旧ソフトが同じ種類の質問で入れている値に合わせてある
+                case QuestionKind.SingleChoice:
+                    voting = Create(ClsidChoices);
+                    events = IidChoicesEvents;
+                    handler = _onAnswer;
+                    SetProperty(voting, "BaseConnection", _connection);
+                    SetProperty(voting, "ModifyMode", 1);  // 旧ソフトの標準（「最初の答えだけ使う」を選んでいないとき）
+                    SetProperty(voting, "OptionsMode", 1); // 数字で答える（0 は英字）
+                    SetProperty(voting, "LessEnabled", 0);
+                    SetProperty(voting, "Options", question.ChoiceCount);
+                    SetProperty(voting, "OptionalN", 1);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write($"投票の受け取りを準備（Choices） 選択肢={question.ChoiceCount}");
+                    break;
+                case QuestionKind.MultiChoice: // 旧ソフトは、複数選ぶ質問も数字入力の機能で受けている
+                case QuestionKind.Number:
+                    voting = Create(ClsidNumber);
+                    events = IidNumberEvents;
+                    handler = _onAnswer;
+                    SetProperty(voting, "BaseConnection", _connection);
+                    SetProperty(voting, "Mode", 0);
+                    SetProperty(voting, "ModifyMode", 1);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write($"投票の受け取りを準備（Number） 質問の種類={question.Kind}");
+                    break;
+                case QuestionKind.Attendance:
+                    voting = Create(ClsidSignIn);
+                    events = IidSignInEvents;
+                    handler = _onSignIn;
+                    SetProperty(voting, "BaseConnection", _connection);
+                    SetProperty(voting, "Mode", 0);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write("投票の受け取りを準備（SignIn）");
+                    break;
+                default:
+                    throw new DeviceException($"この種類の質問は、実機ではまだ受け付けられません。（{question.Kind}）");
+            }
+            ComEventsHelper.Combine(voting, events, DispIdVoteKeyStatus, handler);
+            _voting = voting;
+            _votingEvents = events;
+            _votingHandler = handler;
+            _votingKind = question.Kind;
+            var answer = Call(voting, "Start");
+            _log.Write($"投票の受け取りを開始（Start の返事={answer}）");
+        }
+        catch (DeviceException)
+        {
+            StopVotingCore();
+            throw;
+        }
+        catch (Exception ex) when (IsVendorFailure(ex))
+        {
+            var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
+            _log.Write($"投票の受け取りを始められなかった {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
+            StopVotingCore();
+            throw new DeviceException($"受信機で投票の受け取りを始められませんでした。実機での投票はまだ確認できていません。記録ファイルを開発の担当に送ってください。（{inner.Message}）", inner);
+        }
+    }
+
+    private void StopVotingCore()
+    {
+        if (_voting is null) return;
+        var voting = _voting;
+        _voting = null;
+        try
+        {
+            var answer = Call(voting, "Stop");
+            _log.Write($"投票の受け取りを停止（Stop の返事={answer}）");
+        }
+        catch (Exception ex) when (IsVendorFailure(ex))
+        {
+            var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
+            _log.Write($"投票の受け取りの停止に失敗 {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
+            throw new DeviceException($"受信機で投票の受け取りを止められませんでした。（{inner.Message}）", inner);
+        }
+        finally
+        {
+            if (_votingHandler is not null) ComEventsHelper.Remove(voting, _votingEvents, DispIdVoteKeyStatus, _votingHandler);
+            _votingHandler = null;
+            Marshal.FinalReleaseComObject(voting);
+        }
+    }
+
+    private void OnAnswer(string baseTag, int keyId, string keyValue, double keyTime)
+    {
+        _log.Write($"投票 KeyStatus 受信機={baseTag} 番号={keyId} 内容=[{keyValue}] 時間={keyTime}");
+        KeyPressed?.Invoke(new KeyPress(keyId, VendorKeyValue.Normalize(_votingKind, keyValue), DateTimeOffset.Now));
+    }
+
+    private void OnSignIn(string baseTag, int keyId, int valueType, string keyValue)
+    {
+        _log.Write($"出席 KeyStatus 受信機={baseTag} 番号={keyId} 種類={valueType} 内容=[{keyValue}]");
+        KeyPressed?.Invoke(new KeyPress(keyId, VendorKeyValue.Normalize(QuestionKind.Attendance, keyValue), DateTimeOffset.Now));
+    }
+
+    private static bool IsVendorFailure(Exception ex) =>
+        ex is COMException or TargetInvocationException or MissingMethodException or MissingMemberException or InvalidCastException
+            or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException;
 
     public void Connect()
     {
         if (_connection is not null) return;
         try
         {
-            // Open の2つ目に渡す値：USB では受信機の番号。LAN では受信機のアドレスを渡してみる（通信部品が受け付ける書き方は未確認）
-            var target = IsNetwork ? _address : _baseId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) Open に渡す値={target} 通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
+            // 部品の定義では Open(Mode, BaseIDs)。受信機のアドレスは、別にある BaseIP という設定に入れる
+            var target = _baseId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) {(IsNetwork ? $"BaseIP={_address} " : "")}通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
             var connection = Create(ClsidBaseConnection);
             ComEventsHelper.Combine(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
             var monitor = Create(ClsidHardwareMonitor);
             SetProperty(monitor, "BaseConnection", connection);
             ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+            SetProperty(connection, "ProtocolType", 0); // 旧ソフトと同じ値
+            if (IsNetwork) SetProperty(connection, "BaseIP", _address);
             Invoke(connection, "Open", _mode, target);
             _connection = connection;
             _monitor = monitor;
@@ -89,8 +221,7 @@ public sealed class SunVoteDevice : IKeypadDevice
             _log.Write($"接続に失敗 {ex.Message}");
             throw;
         }
-        catch (Exception ex) when (ex is COMException or TargetInvocationException or MissingMethodException or InvalidCastException
-                                       or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        catch (Exception ex) when (IsVendorFailure(ex))
         {
             var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
             _log.Write($"接続に失敗 {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
@@ -117,8 +248,17 @@ public sealed class SunVoteDevice : IKeypadDevice
     private void OnBaseOnLine(int baseId, int baseState)
     {
         _log.Write($"BaseOnLine 受信機番号={baseId} 状態={baseState}");
-        // 状態の数字の意味は実機で未確認。0 以外を「つながっている」として扱う。
-        ConnectionChanged?.Invoke(baseState != 0, $"受信機 {baseId}番（状態 {baseState}）");
+        // 旧ソフトの読み方：1 がつながった、0 が切れた、-1 がつなぎ方の間違い、-2 が受信機の間違い、-3 が差し込み口の間違い
+        var reason = baseState switch
+        {
+            1 => "つながりました",
+            0 => "切れています",
+            -1 => "つなぎ方（USB か LAN か）が合っていません",
+            -2 => "受信機が見つかりません。受信機の番号とアドレスを確かめてください",
+            -3 => "PC の差し込み口を開けません",
+            _ => $"状態 {baseState}",
+        };
+        ConnectionChanged?.Invoke(baseState == 1, $"受信機 {baseId}番（{reason}）");
     }
 
     private void OnKeyStatus(string baseTag, int keyId, int inputStatus, int chargeStatus, double batteryVoltage, int rfIntensity)
@@ -137,11 +277,22 @@ public sealed class SunVoteDevice : IKeypadDevice
     private static void SetProperty(object target, string name, object value) =>
         target.GetType().InvokeMember(name, BindingFlags.SetProperty, null, target, [value], System.Globalization.CultureInfo.InvariantCulture);
 
+    private static object? Call(object target, string name) =>
+        target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, [], System.Globalization.CultureInfo.InvariantCulture);
+
     private static void Invoke(object target, string name, params object[] args) =>
         target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, args, System.Globalization.CultureInfo.InvariantCulture);
 
     public void Dispose()
     {
+        try
+        {
+            StopVotingCore();
+        }
+        catch (DeviceException)
+        {
+            // 記録には残してある。後片付けは続ける
+        }
         if (_monitor is not null)
         {
             ComEventsHelper.Remove(_monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);

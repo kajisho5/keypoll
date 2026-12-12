@@ -55,8 +55,8 @@ PULSE への追加ではなく別リポにする。Windows 専用で USB 機器�
 
 ### 未確認・不明
 
-- 通信部品の機能の定義（引数と番号）。最初の調べで見たのは機能の名前までで、記録が残っていない。メーカーの SDK は問い合わせ制で公開されていない（[SunVote の SDK の案内](https://www.sunvote.com.cn/software-636.html)）。バージョン 0.7.0 で、利用者の PC で定義を書き出す機能（「設定」→「通信部品の調べ書きを書き出す」）を足した。実機での投票の受け取りと LAN 接続は、その結果を見て作る。
-- LAN でつなぐときに通信部品へ渡す値。利用者の受信機は1台で、PC と LAN ケーブルで直結（利用者の説明）。バージョン 0.7.0 では、つなぎ方 2 と、入れたアドレスをそのまま渡すお試しにしてある。
+- 複数選んだときにキーパッドが送る `KeyValue` の形、`Start()` `Stop()` の返事の意味、`SecrecyMode` `PromptMode` の意味。機能の名前、引数、番号は、利用者から受け取った旧ソフトのインストーラーの `Interop.SunVote.dll` の宣言で確かめた（`BaseConnection.Open(Mode, BaseIDs)`、`BaseIP`、`Choices` `Number` `SignIn` の `Start()` `Stop()` と出来事 `KeyStatus(BaseTag, KeyID, KeyValue, KeyTime)`）。設定に入れる値（`OptionsMode` は 0=英字、1=数字。`StartMode=1`。複数選ぶ質問は `Number` で受ける）と、状態の数字の読み方は、利用者の判断で旧ソフトのプログラムを読んで確かめた（販売元の会社はもう無い、と利用者から聞いた）。メーカーの SDK は問い合わせ制（[SunVote の SDK の案内](https://www.sunvote.com.cn/software-636.html)）。
+- LAN 接続の実機での動き。バージョン 0.8.0 で、`BaseIP` に受信機の IP アドレスを入れてから `Open(2, 受信機の番号)` を呼ぶ形に直した。旧ソフトに付いてくる設定（`BaseList.ini`）の初期値は、受信機の番号 1、チャンネル 2、アドレス 200.200.100.251。利用者の本番機の値は未確認。利用者の受信機は1台で、PC と LAN ケーブルで直結（利用者の説明）。
 
 - 今の Windows 11 と Microsoft 365 で旧ソフトが動くかどうか
 - SunVote.dll が、ドングルや認証なしで単独で動くかどうか（受信機側の認証を読む機能名がある）
