@@ -21,6 +21,67 @@ namespace Keypoll.PowerPointAddIn.Tests
     public sealed class FakeFont
     {
         public float Size { get; set; }
+        public int Bold { get; set; }
+    }
+
+    public sealed class FakeColor
+    {
+        public int RGB { get; set; }
+    }
+
+    public sealed class FakeFill
+    {
+        /// <summary>テストで見分けるための塗り方（solid、gradient、pattern）。</summary>
+        public string Kind { get; private set; } = "";
+        public FakeColor ForeColor { get; } = new FakeColor();
+        public FakeColor BackColor { get; } = new FakeColor();
+        public void Solid() => Kind = "solid";
+        public void TwoColorGradient(int style, int variant) => Kind = "gradient";
+        public void Patterned(int pattern) => Kind = "pattern";
+    }
+
+    public sealed class FakeShadow
+    {
+        public int Visible { get; set; }
+        public FakeColor ForeColor { get; } = new FakeColor();
+        public float Transparency { get; set; }
+        public float Blur { get; set; }
+        public float OffsetX { get; set; }
+        public float OffsetY { get; set; }
+    }
+
+    public sealed class FakeAdjustments
+    {
+        private readonly Dictionary<int, float> _values = new Dictionary<int, float>();
+
+        public float this[int index]
+        {
+            get => _values.TryGetValue(index, out var value) ? value : 0f;
+            set => _values[index] = value;
+        }
+    }
+
+    public sealed class FakeFreeformBuilder
+    {
+        private readonly FakeShapes _owner;
+        private readonly List<float> _xs = new List<float>();
+        private readonly List<float> _ys = new List<float>();
+
+        internal FakeFreeformBuilder(FakeShapes owner, float x, float y)
+        {
+            _owner = owner;
+            _xs.Add(x);
+            _ys.Add(y);
+        }
+
+        public void AddNodes(int segmentType, int editingType, float x1, float y1)
+        {
+            _xs.Add(x1);
+            _ys.Add(y1);
+        }
+
+        public FakeShape ConvertToShape() =>
+            _owner.Keep(new FakeShape(_owner, "freeform", _xs.Min(), _ys.Min(), _xs.Max() - _xs.Min(), _ys.Max() - _ys.Min()));
     }
 
     public sealed class FakeParagraphFormat
@@ -41,6 +102,8 @@ namespace Keypoll.PowerPointAddIn.Tests
         public int AutoSize { get; set; }
         public float MarginLeft { get; set; }
         public float MarginRight { get; set; }
+        public float MarginTop { get; set; }
+        public float MarginBottom { get; set; }
         public int VerticalAnchor { get; set; }
         public FakeTextRange TextRange { get; } = new FakeTextRange();
     }
@@ -48,6 +111,8 @@ namespace Keypoll.PowerPointAddIn.Tests
     public sealed class FakeLine
     {
         public int Visible { get; set; } = -1;
+        public FakeColor ForeColor { get; } = new FakeColor();
+        public float Weight { get; set; }
     }
 
     public sealed class FakeShape
@@ -73,6 +138,11 @@ namespace Keypoll.PowerPointAddIn.Tests
         public FakeTags Tags { get; } = new FakeTags();
         public FakeTextFrame TextFrame { get; } = new FakeTextFrame();
         public FakeLine Line { get; } = new FakeLine();
+        public FakeFill Fill { get; } = new FakeFill();
+        public FakeShadow Shadow { get; } = new FakeShadow();
+        public FakeAdjustments Adjustments { get; } = new FakeAdjustments();
+        public string Name { get; internal set; } = "";
+        public int HasTextFrame => -1;
         public void Delete() => _owner.Remove(this);
     }
 
@@ -88,7 +158,9 @@ namespace Keypoll.PowerPointAddIn.Tests
         public FakeShape Title => _title ?? throw new InvalidOperationException("題名がありません");
 
         public FakeShape AddShape(int type, float left, float top, float width, float height) =>
-            Keep(new FakeShape(this, type == 1 ? "bar" : "shape" + type, left, top, width, height));
+            Keep(new FakeShape(this, "shape" + type, left, top, width, height));
+
+        public FakeFreeformBuilder BuildFreeform(int editingType, float x1, float y1) => new FakeFreeformBuilder(this, x1, y1);
 
         public FakeShape AddTextbox(int orientation, float left, float top, float width, float height) =>
             Keep(new FakeShape(this, "text", left, top, width, height));
@@ -102,10 +174,21 @@ namespace Keypoll.PowerPointAddIn.Tests
 
         internal FakeShape AddUserShape() => Keep(new FakeShape(this, "user", 0, 0, 10, 10));
 
+        /// <summary>利用者が書いた本文（箇条書き）。</summary>
+        internal FakeShape AddBody(string text)
+        {
+            var body = Keep(new FakeShape(this, "body", 0, 0, 100, 100));
+            body.TextFrame.TextRange.Text = text;
+            return body;
+        }
+
         internal void Remove(FakeShape shape) => _list.Remove(shape);
 
-        private FakeShape Keep(FakeShape shape)
+        private int _nextName;
+
+        internal FakeShape Keep(FakeShape shape)
         {
+            shape.Name = shape.Kind + " " + (++_nextName).ToString(System.Globalization.CultureInfo.InvariantCulture);
             _list.Add(shape);
             return shape;
         }
@@ -124,6 +207,10 @@ namespace Keypoll.PowerPointAddIn.Tests
         public int SlideIndex => Parent.Slides.IndexOf(this);
 
         public IEnumerable<FakeShape> Drawn => Shapes.All.Where(s => s.Tags.Item("KEYPOLL_DRAWN") == "1");
+
+        /// <summary>アドインが描いた棒の図形（その答えの番号の物だけ。番号は 1 から）。</summary>
+        public List<FakeShape> Bars(int number) =>
+            Shapes.All.Where(s => s.Tags.Item("KEYPOLL_BAR") == number.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
     }
 
     public sealed class FakeSlides

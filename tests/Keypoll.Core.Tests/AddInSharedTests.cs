@@ -123,56 +123,112 @@ public class BarLayoutTests
     [Theory]
     [InlineData(2)]
     [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(7)]
     [InlineData(10)]
-    public void 棒と文字はスライドの中に収まり隣と重ならない(int choices)
+    public void どの数の答えでもスライドの中に収まり行どうしが重ならない(int choices)
     {
-        var counts = Enumerable.Range(0, choices).Select(i => i * 3).ToArray();
-        var items = BarLayout.Build(W, H, counts, counts.Sum());
+        var counts = Enumerable.Range(0, choices).Select(i => i * 3 + 1).ToArray();
+        var rows = BarLayout.Build(W, H, counts, counts.Sum(), null, false);
 
-        Assert.Equal(choices, items.Count);
+        Assert.Equal(choices, rows.Count);
         var area = BarLayout.ChartArea(W, H);
-        for (var i = 0; i < items.Count; i++)
+        Assert.True(area.Bottom <= H);
+        foreach (var row in rows)
         {
-            foreach (var box in new[] { items[i].Bar, items[i].ValueBox, items[i].NameBox })
+            foreach (var box in new[] { row.NameBox, row.Bar, row.PercentBox })
             {
-                Assert.InRange(box.Left, area.Left - 0.01f, area.Right);
-                Assert.InRange(box.Right, area.Left, area.Right + 0.01f);
-                Assert.InRange(box.Top, area.Top - 0.01f, area.Bottom);
-                Assert.InRange(box.Bottom, area.Top, area.Bottom + 0.01f);
+                Assert.True(box.Left >= area.Left - 0.01f && box.Right <= area.Right + 0.01f, "左右にはみ出しています");
+                Assert.True(box.Top >= area.Top - 0.01f && box.Bottom <= area.Bottom + 0.01f, "上下にはみ出しています");
             }
-            Assert.Equal(items[i].Bar.Top, items[i].ValueBox.Bottom, 2);
-            Assert.Equal(items[i].Bar.Bottom, items[i].NameBox.Top, 2);
-            if (i > 0)
-            {
-                Assert.True(items[i - 1].Bar.Right < items[i].Bar.Left);
-                Assert.True(items[i - 1].ValueBox.Right <= items[i].ValueBox.Left + 0.01f);
-            }
+            Assert.True(row.NameBox.Bottom <= row.Bar.Top + 0.01f, "答えの名前と棒が重なっています"); // 答えの下に棒
+            Assert.True(row.PercentBox.Left >= row.Bar.Right, "割合が棒に重なっています"); // 割合は棒のすぐ右
         }
-        Assert.True(BarLayout.FooterArea(W, H).Top >= area.Bottom);
-        Assert.True(BarLayout.FooterArea(W, H).Bottom <= H);
+        // 同じ列の次の行と重ならない
+        var columns = BarLayout.Columns(choices);
+        var perColumn = (choices + columns - 1) / columns;
+        for (var i = 0; i + 1 < rows.Count; i++)
+        {
+            if ((i + 1) % perColumn == 0) continue; // 次は隣の列
+            Assert.True(rows[i].Bar.Bottom <= rows[i + 1].NameBox.Top + 0.01f, "次の行と重なっています");
+            // 割合の文字（枠の上下の中央に置く）が、次の行の名前の枠に届かない
+            var textBottom = (rows[i].PercentBox.Top + rows[i].PercentBox.Bottom) / 2f + BarLayout.FontSize(W, H, choices) * 0.6f;
+            Assert.True(textBottom <= rows[i + 1].NameBox.Top + 0.01f, "割合が次の行と重なっています");
+        }
     }
 
     [Fact]
-    public void 棒の高さは票数に比例し票が無い所は細い線になる()
+    public void 答えが7つ以上なら2列に分ける()
     {
-        var items = BarLayout.Build(W, H, [10, 5, 0], 15);
-
-        Assert.Equal(items[0].Bar.Height / 2, items[1].Bar.Height, 1);
-        Assert.Equal(BarLayout.EmptyBarHeight, items[2].Bar.Height);
-        Assert.Equal("10\r67%", items[0].ValueText);
-        Assert.Equal("5\r33%", items[1].ValueText);
-        Assert.Equal("0\r0%", items[2].ValueText);
-        Assert.Equal(["1", "2", "3"], items.Select(i => i.NameText));
+        Assert.Equal(1, BarLayout.Columns(6));
+        Assert.Equal(2, BarLayout.Columns(7));
+        var rows = BarLayout.Build(W, H, new int[10], 0, null, false);
+        Assert.Equal(rows[0].NameBox.Left, rows[4].NameBox.Left);
+        Assert.True(rows[5].NameBox.Left > rows[4].PercentBox.Right);
+        Assert.Equal(rows[0].NameBox.Top, rows[5].NameBox.Top);
     }
 
     [Fact]
-    public void 回答が1件も無くても描ける()
+    public void いちばん多い答えがいちばん長く_ほかはその割合の長さになる()
     {
-        var items = BarLayout.Build(W, H, [0, 0, 0, 0], 0);
+        // 40%・40%・20% なら、40% の2本が同じ長さで、20% はその半分
+        var rows = BarLayout.Build(W, H, [40, 40, 20], 100, null, false);
 
-        Assert.All(items, i => Assert.Equal(BarLayout.EmptyBarHeight, i.Bar.Height));
-        Assert.All(items, i => Assert.Equal("0\r0%", i.ValueText));
+        Assert.Equal(rows[0].Bar.Width, rows[1].Bar.Width);
+        Assert.Equal(rows[0].Bar.Width / 2, rows[2].Bar.Width, 1);
+        Assert.Equal(["40%", "40%", "20%"], rows.Select(r => r.PercentText));
+        Assert.All(rows, r => Assert.False(r.Empty));
+        // いちばん長い棒の右に、割合を置く場所が残っている
+        Assert.True(rows[0].PercentBox.Right <= BarLayout.ChartArea(W, H).Right + 0.01f);
+    }
+
+    [Fact]
+    public void 票が無い答えは細い印になり_回答が1件も無くても描ける()
+    {
+        var rows = BarLayout.Build(W, H, [10, 0], 10, null, false);
+        Assert.True(rows[1].Empty);
+        Assert.Equal(BarLayout.EmptyBarWidth, rows[1].Bar.Width);
+        Assert.Equal("0%", rows[1].PercentText);
+
+        var none = BarLayout.Build(W, H, [0, 0, 0, 0], 0, null, false);
+        Assert.All(none, r => Assert.True(r.Empty));
+        Assert.All(none, r => Assert.Equal("0%", r.PercentText));
         Assert.Equal("0%", BarLayout.Percent(3, 0));
+    }
+
+    [Fact]
+    public void 答えの名前があれば番号の後ろに付け_無ければ番号だけにする()
+    {
+        var rows = BarLayout.Build(W, H, [1, 2, 3], 6, ["春", null, "  "], false);
+
+        Assert.Equal(["1　春", "2", "3"], rows.Select(r => r.NameText));
+    }
+
+    [Fact]
+    public void 見本では割合の数字を出さない()
+    {
+        var rows = BarLayout.Build(W, H, BarLayout.Sample(10), 0, null, true);
+
+        Assert.Equal(10, rows.Count);
+        Assert.All(rows, r => Assert.Equal(BarLayout.SamplePercent, r.PercentText));
+        Assert.All(rows, r => Assert.False(r.Empty));
+    }
+
+    [Theory]
+    [InlineData(100f)]
+    [InlineData(37f)]
+    [InlineData(3f)]
+    public void 小さな部品に分けるときは途中で切れた部品を作らない(float width)
+    {
+        var bar = new Box(50f, 100f, width, 20f);
+        var pieces = BarLayout.Pieces(bar, 16f, 4f);
+
+        Assert.NotEmpty(pieces);
+        Assert.All(pieces, p => Assert.Equal(16f, p.Width));
+        for (var i = 0; i + 1 < pieces.Count; i++) Assert.Equal(pieces[i].Right + 4f, pieces[i + 1].Left, 3);
+        Assert.Equal(bar.Left, pieces[0].Left);
+        // 棒からはみ出さない。短すぎる棒だけは、部品を1つ置く
+        if (pieces.Count > 1) Assert.InRange(pieces[^1].Right, bar.Right - 20.01f, bar.Right + 0.01f);
     }
 
     [Fact]
@@ -181,6 +237,84 @@ public class BarLayoutTests
         Assert.Equal("40", BarLayout.Number(40));
         Assert.Equal("42.5", BarLayout.Number(42.5));
         Assert.Equal("3.33", BarLayout.Number(10.0 / 3));
+    }
+}
+
+public class BarStyleTests
+{
+    [Fact]
+    public void デザインは14種類で名前が重ならない()
+    {
+        Assert.Equal(14, BarStyle.Count);
+        Assert.Equal(BarStyle.Count, BarStyle.Labels.Distinct().Count());
+        Assert.Equal("角ばり・単色", BarStyle.Labels[BarStyle.Square - 1]);
+        Assert.Equal("細い線", BarStyle.Labels[BarStyle.ThinLine - 1]);
+    }
+
+    [Theory]
+    [InlineData("1", 1)]
+    [InlineData("14", 14)]
+    [InlineData("", 1)]
+    [InlineData("0", 1)]
+    [InlineData("15", 1)]
+    [InlineData("abc", 1)]
+    public void タグが読めなければ標準のデザインにする(string tag, int expected)
+    {
+        Assert.Equal(expected, BarStyle.FromTag(tag));
+    }
+
+    [Fact]
+    public void 色はPowerPointの数に直して戻せる()
+    {
+        Assert.Equal(0x8B5F1F, BarColor.ToOle(0x1F5F8B)); // 赤が下の桁
+        Assert.Equal(0x1F5F8B, BarColor.FromOle(BarColor.ToOle(0x1F5F8B)));
+        Assert.Equal("1F5F8B", BarColor.ToTag(0x1F5F8B));
+        Assert.True(BarColor.TryFromTag("D9480F", out var color));
+        Assert.Equal(0xD9480F, color);
+        Assert.False(BarColor.TryFromTag("", out _));
+        Assert.False(BarColor.TryFromTag("12345", out _));
+        Assert.False(BarColor.TryFromTag("GGGGGG", out _));
+    }
+
+    [Fact]
+    public void 答えごとに色のデザインだけ_10色を使い分ける()
+    {
+        var colors = Enumerable.Range(0, 10).Select(i => BarColor.DefaultFor(BarStyle.ColorfulRound, i)).ToList();
+        Assert.Equal(10, colors.Distinct().Count());
+        Assert.All(Enumerable.Range(0, 10), i => Assert.Equal(BarColor.Blue, BarColor.DefaultFor(BarStyle.Square, i)));
+    }
+
+    [Fact]
+    public void 淡い色と濃い色を作れる()
+    {
+        Assert.Equal(0xFFFFFF, BarColor.Tint(0x1F5F8B, 1));
+        Assert.Equal(0x1F5F8B, BarColor.Tint(0x1F5F8B, 0));
+        Assert.Equal(0x000000, BarColor.Shade(0x1F5F8B, 1));
+        Assert.Equal(0x808080, BarColor.Tint(0x000000, 0.5));
+    }
+}
+
+public class ChoiceNamesTests
+{
+    [Fact]
+    public void 本文を行に分け_空の行を除く()
+    {
+        Assert.Equal(["春", "夏", "秋", "冬"], ChoiceNames.Lines("春\r夏\r\r  秋  \v冬\r"));
+        Assert.Empty(ChoiceNames.Lines(""));
+        Assert.Empty(ChoiceNames.Lines(null));
+    }
+
+    [Theory]
+    [InlineData("1. 春", "春")]
+    [InlineData("２）夏", "夏")]
+    [InlineData("③秋", "秋")]
+    [InlineData("10：冬", "冬")]
+    [InlineData("1.5倍にする", "1.5倍にする")]
+    [InlineData("2026年にする", "2026年にする")]
+    [InlineData("3", "3")]
+    public void 行の頭の番号は取り除く(string line, string expected)
+    {
+        Assert.Equal([expected], ChoiceNames.Lines(line));
     }
 }
 

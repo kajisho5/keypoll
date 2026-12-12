@@ -144,7 +144,13 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Same(other, _presentation.Slides.Item(3));
             Assert.Equal(id, result.Tags.Item("KEYPOLL_RESULT_OF"));
             Assert.Equal("好きな季節は？", result.Shapes.Title.TextFrame.TextRange.Text);
-            Assert.Single(result.Drawn);
+            // 編集の画面には見本が出る：6つの答えに、名前・棒・割合が1つずつ（本文が無いので番号だけ）
+            Assert.Equal("1", result.Tags.Item("KEYPOLL_STYLE"));
+            Assert.Equal(18, result.Drawn.Count());
+            Assert.All(Enumerable.Range(1, 6), n => Assert.Single(result.Bars(n)));
+            var sampleTexts = result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToList();
+            Assert.Equal(6, sampleTexts.Count(t => t == BarLayout.SamplePercent));
+            Assert.Contains("6", sampleTexts);
 
             // 選んだスライドに合わせて、表示と選択欄が替わる
             _addIn.HandleSlideSelectionChanged(new FakeRange(result));
@@ -186,9 +192,111 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         [Fact]
+        public void 棒のデザインは14種類とも描けて_利用者が変えた色を覚える()
+        {
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("1. 春\r2. 夏\r3. 秋\r4. 冬\r5. 決められない");
+            var other = NewSlide(null);
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 5 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+
+            // 結果スライドを選んでいないときは、次に追加する結果スライドのデザインになる
+            Select(other);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Round - 1);
+            Assert.Empty(other.Drawn);
+            Select(question);
+            Press(Ribbon.AddResult);
+            var result = _presentation.Slides.Item(2);
+            Assert.Equal("2", result.Tags.Item("KEYPOLL_STYLE"));
+            var names = result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.Contains("　")).ToArray();
+            Assert.Equal(new[] { "1　春", "2　夏", "3　秋", "4　冬", "5　決められない" }, names);
+
+            // 結果スライドを選ぶと、選択欄がそのスライドのデザインになる
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Dots - 1);
+            Select(result);
+            _addIn.HandleSlideSelectionChanged(new FakeRange(result));
+            Assert.Equal(BarStyle.Round - 1, _addIn.GetSelectedItemIndex(new FakeControl(Ribbon.BarStyle)));
+
+            for (var style = 1; style <= BarStyle.Count; style++)
+            {
+                _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", style - 1);
+
+                Assert.Equal(style.ToString(CultureInfo.InvariantCulture), result.Tags.Item("KEYPOLL_STYLE"));
+                Assert.All(Enumerable.Range(1, 5), n => Assert.NotEmpty(result.Bars(n)));
+                Assert.Equal(10, result.Drawn.Count(s => s.Kind == "text")); // 名前と割合が5つずつ。描き直しても増えない
+                Assert.All(result.Drawn, s =>
+                {
+                    Assert.InRange(s.Left, 0f, 960f);
+                    Assert.InRange(s.Left + s.Width, 0f, 960.01f);
+                    Assert.InRange(s.Top, 0f, 540f);
+                    Assert.InRange(s.Top + s.Height, 0f, 540.01f);
+                });
+            }
+            Assert.Empty(_messages);
+
+            // デザインごとの形
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Blocks - 1);
+            Assert.True(result.Bars(2).Count > 3);
+            Assert.All(result.Bars(2), b => Assert.Equal(result.Bars(2)[0].Width, b.Width)); // 途中で切れたブロックが無い
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Slant - 1);
+            Assert.Equal("freeform", Assert.Single(result.Bars(2)).Kind);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Gradient - 1);
+            Assert.Equal("gradient", Assert.Single(result.Bars(2)).Fill.Kind);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Stripes - 1);
+            Assert.Equal("pattern", Assert.Single(result.Bars(2)).Fill.Kind);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.ColorfulRound - 1);
+            Assert.Equal(5, Enumerable.Range(1, 5).Select(n => result.Bars(n)[0].Fill.ForeColor.RGB).Distinct().Count());
+
+            // 利用者が、2番の棒の色を PowerPoint の塗りつぶしで変えた
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Square - 1);
+            Assert.All(Enumerable.Range(1, 5), n => Assert.Equal(BarColor.ToOle(BarColor.Blue), result.Bars(n)[0].Fill.ForeColor.RGB));
+            Assert.Equal("", result.Tags.Item("KEYPOLL_COLOR_2"));
+            const int orange = 0xD9480F;
+            result.Bars(2)[0].Fill.ForeColor.RGB = BarColor.ToOle(orange);
+
+            // デザインを替えても、変えた色は残る。変えていない棒は、そのデザインの標準の色になる
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Outline - 1);
+            Assert.Equal("D9480F", result.Tags.Item("KEYPOLL_COLOR_2"));
+            Assert.Equal("", result.Tags.Item("KEYPOLL_COLOR_1"));
+            Assert.Equal(BarColor.ToOle(orange), result.Bars(2)[0].Line.ForeColor.RGB); // 枠線つきは、枠線がその色
+            Assert.Equal(-1, result.Bars(2)[0].Line.Visible);
+            Assert.Equal(BarColor.ToOle(BarColor.Blue), result.Bars(1)[0].Line.ForeColor.RGB);
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.ColorfulRound - 1);
+            Assert.Equal(BarColor.ToOle(orange), result.Bars(2)[0].Fill.ForeColor.RGB);
+            Assert.Equal(BarColor.ToOle(BarColor.DefaultFor(BarStyle.ColorfulRound, 2)), result.Bars(3)[0].Fill.ForeColor.RGB);
+
+            // 標準の色に戻したら、覚えていた色を忘れる
+            result.Bars(2)[0].Fill.ForeColor.RGB = BarColor.ToOle(BarColor.DefaultFor(BarStyle.ColorfulRound, 1));
+            _addIn.OnDropDown(new FakeControl(Ribbon.BarStyle), "", BarStyle.Square - 1);
+            Assert.Equal("", result.Tags.Item("KEYPOLL_COLOR_2"));
+            Assert.Equal(BarColor.ToOle(BarColor.Blue), result.Bars(2)[0].Fill.ForeColor.RGB);
+            Assert.Empty(_messages);
+        }
+
+        [Fact]
+        public void 答えが10個なら2列に分けて収める()
+        {
+            var question = NewSlide("好きな番号は？");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 10 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            Press(Ribbon.AddResult);
+            var result = _presentation.Slides.Item(2);
+
+            Assert.Empty(_messages);
+            Assert.All(Enumerable.Range(1, 10), n => Assert.Single(result.Bars(n)));
+            Assert.Equal(result.Bars(1)[0].Left, result.Bars(5)[0].Left);
+            Assert.True(result.Bars(6)[0].Left > 480f);
+            Assert.Equal(result.Bars(1)[0].Top, result.Bars(6)[0].Top);
+            Assert.All(result.Drawn, s => Assert.InRange(s.Top + s.Height, 0f, 540.01f));
+        }
+
+        [Fact]
         public void 受信機アプリが無いと失敗を知らせ_起動後は投票から結果まで通る()
         {
             var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
             Select(question);
             _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
             Press(Ribbon.MakeQuestion);
@@ -206,7 +314,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Equal("結果を出せませんでした", Label(Ribbon.Detail));
             var notice = Assert.Single(result.Drawn);
             Assert.Contains("集計を受け取れませんでした", notice.TextFrame.TextRange.Text);
-            Assert.DoesNotContain(result.Shapes.All, s => s.Kind == "bar"); // 黙って 0 票のグラフを出さない
+            Assert.Empty(result.Bars(1)); // 黙って 0 票のグラフを出さない
             EndShow();
             Press(Ribbon.Refresh);
             Assert.Contains("起動していません", Label(Ribbon.Status));
@@ -231,16 +339,22 @@ namespace Keypoll.PowerPointAddIn.Tests
             var responded = Responded(Label(Ribbon.Detail));
             Assert.True(responded >= 10);
             Assert.Contains(userShape, result.Shapes.All); // 利用者が置いた図形は消さない
-            var bars = result.Shapes.All.Where(s => s.Kind == "bar").ToList();
-            Assert.Equal(4, bars.Count);
+            var bars = Enumerable.Range(1, 4).Select(n => Assert.Single(result.Bars(n))).ToList();
             Assert.All(bars, b => Assert.Equal(0, b.Line.Visible));
+            Assert.All(bars, b => Assert.Equal(BarColor.ToOle(BarColor.Blue), b.Fill.ForeColor.RGB));
             var texts = result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToList();
             Assert.DoesNotContain(texts, t => t.Contains("受け取れません"));
-            var counts = texts.Where(t => t.Contains("\r") && t.EndsWith("%", StringComparison.Ordinal))
-                .Select(t => int.Parse(t.Split('\r')[0], CultureInfo.InvariantCulture)).ToList();
-            Assert.Equal(4, counts.Count);
-            Assert.Equal(responded, counts.Sum()); // 1つ選ぶ質問なので、票の合計は回答した台数と同じ
-            Assert.Contains("回答 " + responded.ToString(CultureInfo.InvariantCulture) + " / " + eligible.ToString(CultureInfo.InvariantCulture) + " 台", texts);
+            // 答えの名前は、質問スライドの本文から読む
+            Assert.Equal(new[] { "1　春", "2　夏", "3　秋", "4　冬" }, texts.Where(t => t.Contains("　")).ToArray());
+            // 割合は、回答した台数に対する物。いちばん多い答えの棒がいちばん長い
+            var tally = LinkPipe.Send(QuestionSpec.TallyJson);
+            Assert.True(tally.Ok, tally.Error);
+            Assert.Equal(responded, tally.ChoiceCounts.Sum()); // 1つ選ぶ質問なので、票の合計は回答した台数と同じ
+            Assert.Equal(tally.ChoiceCounts.Select(c => BarLayout.Percent(c, responded)).ToArray(),
+                texts.Where(t => t.EndsWith("%", StringComparison.Ordinal)).ToArray());
+            var longest = Array.IndexOf(tally.ChoiceCounts, tally.ChoiceCounts.Max());
+            Assert.All(bars, b => Assert.True(b.Width <= bars[longest].Width + 0.01f));
+            Assert.DoesNotContain(texts, t => t.Contains("台")); // 台数は客席に見せない
             Assert.All(result.Drawn, s => Assert.InRange(s.Left + s.Width, 0f, 960.01f));
 
             // 締め切ったあとは、受信機アプリ側でも受付が閉じている

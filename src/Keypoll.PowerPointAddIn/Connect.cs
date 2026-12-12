@@ -125,9 +125,12 @@ namespace Keypoll.PowerPointAddIn
 
         // PowerPoint の定数（Microsoft の部品の定義で確かめた値）
         private const int MsoTrue = -1, MsoFalse = 0;
-        private const int MsoShapeRectangle = 1, MsoTextOrientationHorizontal = 1;
-        private const int MsoAnchorMiddle = 3, MsoAnchorBottom = 4;
-        private const int PpLayoutTitleOnly = 11, PpAlignCenter = 2, PpAutoSizeNone = 0;
+        private const int MsoShapeRectangle = 1, MsoShapeRoundedRectangle = 5, MsoShapeOval = 9, MsoShapePentagon = 51;
+        private const int MsoTextOrientationHorizontal = 1;
+        private const int MsoAnchorMiddle = 3;
+        private const int MsoGradientHorizontal = 1, MsoGradientVertical = 2, MsoPatternWideUpwardDiagonal = 26;
+        private const int MsoSegmentLine = 0, MsoEditingAuto = 0;
+        private const int PpLayoutTitleOnly = 11, PpAlignLeft = 1, PpAlignCenter = 2, PpAutoSizeNone = 0;
 
         private static readonly Guid EventsId = new Guid("914934C2-5A91-11CF-8700-00AA0060263B");
 
@@ -143,6 +146,8 @@ namespace Keypoll.PowerPointAddIn
         private string _slideInfo = "スライドを1枚選ぶと、ここに設定が出ます";
         private SpecKind _kind = SpecKind.SingleChoice;
         private int _choices = QuestionSpec.DefaultChoices;
+        /// <summary>選択欄で選んでいる棒のデザイン。新しい結果スライドに使う。</summary>
+        private int _style = BarStyle.Default;
 
         /// <summary>今、受付中にしている質問。無ければ null。</summary>
         private string _activeId;
@@ -252,27 +257,51 @@ namespace Keypoll.PowerPointAddIn
         public bool GetEnabled(object control) =>
             ControlId(control) != Ribbon.Choices || QuestionSpec.KindHasChoices(_kind);
 
-        public int GetItemCount(object control) =>
-            ControlId(control) == Ribbon.Kind ? QuestionSpec.KindLabels.Length : QuestionSpec.MaxChoices - QuestionSpec.MinChoices + 1;
+        public int GetItemCount(object control)
+        {
+            switch (ControlId(control))
+            {
+                case Ribbon.Kind: return QuestionSpec.KindLabels.Length;
+                case Ribbon.BarStyle: return BarStyle.Count;
+                default: return QuestionSpec.MaxChoices - QuestionSpec.MinChoices + 1;
+            }
+        }
 
-        public string GetItemLabel(object control, int index) =>
-            ControlId(control) == Ribbon.Kind
-                ? QuestionSpec.KindLabels[index]
-                : (index + QuestionSpec.MinChoices).ToString(CultureInfo.InvariantCulture);
+        public string GetItemLabel(object control, int index)
+        {
+            switch (ControlId(control))
+            {
+                case Ribbon.Kind: return QuestionSpec.KindLabels[index];
+                case Ribbon.BarStyle: return BarStyle.Labels[index];
+                default: return (index + QuestionSpec.MinChoices).ToString(CultureInfo.InvariantCulture);
+            }
+        }
 
-        public int GetSelectedItemIndex(object control) =>
-            ControlId(control) == Ribbon.Kind ? (int)_kind : _choices - QuestionSpec.MinChoices;
+        public int GetSelectedItemIndex(object control)
+        {
+            switch (ControlId(control))
+            {
+                case Ribbon.Kind: return (int)_kind;
+                case Ribbon.BarStyle: return _style - 1;
+                default: return _choices - QuestionSpec.MinChoices;
+            }
+        }
 
         public void OnDropDown(object control, string selectedId, int selectedIndex)
         {
-            if (ControlId(control) == Ribbon.Kind)
+            switch (ControlId(control))
             {
-                _kind = (SpecKind)selectedIndex;
-                Invalidate(Ribbon.Choices);
-            }
-            else
-            {
-                _choices = selectedIndex + QuestionSpec.MinChoices;
+                case Ribbon.Kind:
+                    _kind = (SpecKind)selectedIndex;
+                    Invalidate(Ribbon.Choices);
+                    break;
+                case Ribbon.BarStyle:
+                    _style = selectedIndex + 1;
+                    Guard(ApplyStyleToSelectedSlide, true);
+                    break;
+                default:
+                    _choices = selectedIndex + QuestionSpec.MinChoices;
+                    break;
             }
         }
 
@@ -369,11 +398,55 @@ namespace Keypoll.PowerPointAddIn
                 result.Shapes.Title.TextFrame.TextRange.Text = title.Trim().Length > 0 ? title : "結果";
             SetTag((object)result, QuestionSpec.TagResultOf, spec.Id);
 
+            SetTag((object)result, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
+            DrawSample((object)result, slide, spec);
+            SetDetail("スライド " + index.ToString(CultureInfo.InvariantCulture) + " に結果スライドを追加しました");
+        }
+
+        /// <summary>
+        /// 選んでいるスライドが結果スライドなら、棒のデザインを選び直した物に替えて、見本を描き直す。
+        /// 結果スライドでなければ、次に追加する結果スライドに使うだけにする。
+        /// </summary>
+        private void ApplyStyleToSelectedSlide()
+        {
+            dynamic app = _app;
+            if ((int)app.Windows.Count == 0) return;
+            object slide;
+            try
+            {
+                slide = app.ActiveWindow.View.Slide;
+            }
+            catch (COMException)
+            {
+                return; // スライドを1枚だけ選んでいないとき
+            }
+            var questionId = Tag(slide, QuestionSpec.TagResultOf);
+            if (questionId.Length == 0) return;
+
+            KeepBarColors(slide);
+            SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
+            dynamic s = slide;
+            var spec = FindQuestion((object)s.Parent, questionId, out var question, out var problem);
+            if (problem != null) throw new UserProblem(problem);
+            if (spec == null) throw new UserProblem("元の質問スライドが見つかりません。");
+            DrawSample(slide, question, spec);
+        }
+
+        /// <summary>編集の画面に出しておく見本。色を変えたり、置き場所を確かめたりするための物。</summary>
+        private void DrawSample(object result, object question, QuestionSpec spec)
+        {
+            dynamic r = result;
+            dynamic presentation = r.Parent;
             var width = (float)presentation.PageSetup.SlideWidth;
             var height = (float)presentation.PageSetup.SlideHeight;
-            AddText((object)result, BarLayout.MessageArea(width, height), "スライドショーでこのスライドに来ると、ここに結果が出ます。",
-                BarLayout.FooterFontSize(height), MsoAnchorMiddle);
-            SetDetail("スライド " + index.ToString(CultureInfo.InvariantCulture) + " に結果スライドを追加しました");
+            ClearDrawn(result);
+            if (!spec.HasChoices)
+            {
+                AddText(result, BarLayout.MessageArea(width, height), "スライドショーでこのスライドに来ると、ここに結果が出ます。",
+                    BarLayout.NoteFontSize(height), MsoAnchorMiddle, PpAlignCenter);
+                return;
+            }
+            DrawRows(result, BarLayout.Build(width, height, BarLayout.Sample(spec.Choices), 0, ReadChoiceNames(question, spec.Choices), true), spec.Choices);
         }
 
         // ---- 本番のボタン ----
@@ -613,60 +686,291 @@ namespace Keypoll.PowerPointAddIn
                 else if (!reply.HasTally || reply.QuestionId != questionId) problem = "この質問は、まだ受け付けていません。";
                 else tally = reply;
             }
-            var spec = problem == null ? FindQuestion((object)presentation, questionId, out problem) : null;
+            object question = null;
+            var spec = problem == null ? FindQuestion((object)presentation, questionId, out question, out problem) : null;
             if (problem == null && spec == null) problem = "元の質問スライドが見つかりません。";
 
+            KeepBarColors(slide);
             ClearDrawn(slide);
             if (problem != null)
             {
                 // 黙って 0 票のグラフを出さない
-                AddText(slide, BarLayout.MessageArea(width, height), problem, BarLayout.FooterFontSize(height), MsoAnchorMiddle);
+                AddText(slide, BarLayout.MessageArea(width, height), problem, BarLayout.NoteFontSize(height), MsoAnchorMiddle, PpAlignCenter);
                 SetDetail("結果を出せませんでした");
                 return;
             }
 
-            var answered = "回答 " + Progress(tally);
             if (spec.Kind == SpecKind.Attendance)
             {
-                AddText(slide, BarLayout.MessageArea(width, height), "出席 " + Progress(tally), BarLayout.MessageFontSize(height), MsoAnchorMiddle);
+                AddText(slide, BarLayout.MessageArea(width, height), "出席 " + Progress(tally), BarLayout.MessageFontSize(height), MsoAnchorMiddle, PpAlignCenter);
             }
             else if (spec.Kind == SpecKind.Number)
             {
                 var text = tally.Average.HasValue && tally.Min.HasValue && tally.Max.HasValue
                     ? "平均 " + BarLayout.Number(tally.Average.Value) + "\r最小 " + BarLayout.Number(tally.Min.Value) + "　最大 " + BarLayout.Number(tally.Max.Value)
                     : "回答がありませんでした";
-                AddText(slide, BarLayout.MessageArea(width, height), text, BarLayout.MessageFontSize(height), MsoAnchorMiddle);
-                AddText(slide, BarLayout.FooterArea(width, height), answered, BarLayout.FooterFontSize(height), MsoAnchorMiddle);
+                AddText(slide, BarLayout.MessageArea(width, height), text, BarLayout.MessageFontSize(height), MsoAnchorMiddle, PpAlignCenter);
             }
             else
             {
-                var fontSize = BarLayout.LabelFontSize(width, height, tally.ChoiceCounts.Length);
-                foreach (var item in BarLayout.Build(width, height, tally.ChoiceCounts, tally.Responded))
-                {
-                    dynamic bar = s.Shapes.AddShape(MsoShapeRectangle, item.Bar.Left, item.Bar.Top, item.Bar.Width, item.Bar.Height);
-                    bar.Line.Visible = MsoFalse;
-                    bar.Tags.Add(QuestionSpec.TagDrawn, "1");
-                    AddText(slide, item.ValueBox, item.ValueText, fontSize, MsoAnchorBottom);
-                    AddText(slide, item.NameBox, item.NameText, fontSize, MsoAnchorMiddle);
-                }
-                AddText(slide, BarLayout.FooterArea(width, height), answered, BarLayout.FooterFontSize(height), MsoAnchorMiddle);
+                var names = ReadChoiceNames(question, tally.ChoiceCounts.Length);
+                DrawRows(slide, BarLayout.Build(width, height, tally.ChoiceCounts, tally.Responded, names, false), tally.ChoiceCounts.Length);
             }
             SetDetail("結果を出しました　" + Progress(tally));
         }
 
-        /// <summary>プレゼンテーションの中から、その識別子の質問スライドの設定を探す。</summary>
-        private static QuestionSpec FindQuestion(object presentation, string questionId, out string problem)
+        /// <summary>プレゼンテーションの中から、その識別子の質問スライドと、その設定を探す。</summary>
+        private static QuestionSpec FindQuestion(object presentation, string questionId, out object question, out string problem)
         {
             problem = null;
+            question = null;
             dynamic p = presentation;
             dynamic slides = p.Slides;
             var count = (int)slides.Count;
             for (var i = 1; i <= count; i++)
             {
                 object slide = slides.Item(i);
-                if (Tag(slide, QuestionSpec.TagId) == questionId) return ReadSpec(slide, out problem);
+                if (Tag(slide, QuestionSpec.TagId) != questionId) continue;
+                question = slide;
+                return ReadSpec(slide, out problem);
             }
             return null;
+        }
+
+        /// <summary>
+        /// 質問スライドの本文から、答えの名前を読み取る。
+        /// 題名とアドインが描いた図形を除いて、行がいちばん多い文字の枠を本文とみなす。
+        /// 2行に満たないときは名前なし（番号だけ）にする。
+        /// </summary>
+        private static string[] ReadChoiceNames(object question, int count)
+        {
+            var names = new string[count];
+            dynamic q = question;
+            dynamic shapes = q.Shapes;
+            var titleName = (int)shapes.HasTitle != MsoFalse ? (string)shapes.Title.Name : null;
+            List<string> best = null;
+            var total = (int)shapes.Count;
+            for (var i = 1; i <= total; i++)
+            {
+                dynamic shape = shapes.Item(i);
+                if ((int)shape.HasTextFrame == MsoFalse) continue;
+                if (titleName != null && (string)shape.Name == titleName) continue;
+                if ((string)shape.Tags.Item(QuestionSpec.TagDrawn) == "1") continue;
+                var lines = ChoiceNames.Lines((string)shape.TextFrame.TextRange.Text);
+                if (best == null || lines.Count > best.Count) best = lines;
+            }
+            if (best == null || best.Count < 2) return names;
+            for (var i = 0; i < count && i < best.Count; i++) names[i] = best[i];
+            return names;
+        }
+
+        // ---- 棒を描く ----
+
+        /// <summary>結果スライドに書いてある、棒のデザイン。</summary>
+        private static int StyleOf(object slide) => BarStyle.FromTag(Tag(slide, QuestionSpec.TagStyle));
+
+        /// <summary>その答えの棒の色。利用者が変えていれば、その色。</summary>
+        private static int ColorOf(object slide, int style, int index)
+        {
+            var saved = Tag(slide, QuestionSpec.TagColorPrefix + (index + 1).ToString(CultureInfo.InvariantCulture));
+            return BarColor.TryFromTag(saved, out var color) ? color : BarColor.DefaultFor(style, index);
+        }
+
+        /// <summary>
+        /// 描き直す前に、今ある棒の色を覚える。利用者が PowerPoint の「図形の塗りつぶし」で
+        /// 変えた色を、次に描く棒にも使うため。変えていない棒は覚えない（デザインを替えたら、その標準の色になる）。
+        /// </summary>
+        private static void KeepBarColors(object slide)
+        {
+            var style = StyleOf(slide);
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            var seen = new HashSet<int>();
+            var total = (int)shapes.Count;
+            for (var i = 1; i <= total; i++)
+            {
+                dynamic shape = shapes.Item(i);
+                if (!int.TryParse((string)shape.Tags.Item(QuestionSpec.TagBar), NumberStyles.None, CultureInfo.InvariantCulture, out var number)) continue;
+                if (number < 1 || number > QuestionSpec.MaxChoices || !seen.Add(number)) continue;
+                var ole = BarStyle.ColorIsOnLine(style) ? (int)shape.Line.ForeColor.RGB : (int)shape.Fill.ForeColor.RGB;
+                var color = BarColor.FromOle(ole);
+                var name = QuestionSpec.TagColorPrefix + number.ToString(CultureInfo.InvariantCulture);
+                if (color != BarColor.DefaultFor(style, number - 1)) SetTag(slide, name, BarColor.ToTag(color));
+                else if (Tag(slide, name).Length > 0) s.Tags.Delete(name);
+            }
+        }
+
+        private static void DrawRows(object slide, List<RowItem> rows, int choiceCount)
+        {
+            dynamic s = slide;
+            dynamic presentation = s.Parent;
+            var width = (float)presentation.PageSetup.SlideWidth;
+            var height = (float)presentation.PageSetup.SlideHeight;
+            var fontSize = BarLayout.FontSize(width, height, choiceCount);
+            var gap = BarLayout.PercentGap(width, height, choiceCount);
+            var style = StyleOf(slide);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                // 長い名前でも下の棒に重ならないよう、折り返さない
+                dynamic name = AddText(slide, row.NameBox, row.NameText, fontSize, MsoAnchorMiddle, PpAlignLeft);
+                name.TextFrame.WordWrap = MsoFalse;
+                var right = DrawBar(slide, row, style, i, ColorOf(slide, style, i));
+                // 短い棒でも丸やブロックを1つは置くので、その右端に合わせて割合を置く
+                var place = row.PercentBox;
+                place.Left = Math.Max(place.Left, right + gap);
+                dynamic percent = AddText(slide, place, row.PercentText, fontSize, MsoAnchorMiddle, PpAlignLeft);
+                percent.TextFrame.WordWrap = MsoFalse;
+                percent.TextFrame.TextRange.Font.Bold = MsoTrue;
+            }
+        }
+
+        /// <summary>棒を1本描く。デザインによっては、いくつかの図形に分かれる。描いた物の右端を返す。</summary>
+        private static float DrawBar(object slide, RowItem row, int style, int index, int color)
+        {
+            var bar = row.Bar;
+            var h = bar.Height;
+            var right = bar.Right;
+            // 票が無い行は、どのデザインでも細い印にする
+            if (row.Empty && style != BarStyle.Outline)
+            {
+                Fill(AddBarShape(slide, MsoShapeRectangle, bar, index), color);
+                return right;
+            }
+            switch (style)
+            {
+                case BarStyle.Round:
+                case BarStyle.ColorfulRound:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRoundedRectangle, bar, index);
+                    shape.Adjustments[1] = 0.5f;
+                    Fill(shape, color);
+                    break;
+                }
+                case BarStyle.Gradient:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
+                    shape.Fill.TwoColorGradient(MsoGradientVertical, 2);
+                    shape.Fill.ForeColor.RGB = BarColor.ToOle(color);
+                    shape.Fill.BackColor.RGB = BarColor.ToOle(BarColor.Tint(color, 0.55));
+                    break;
+                }
+                case BarStyle.LineAndDot:
+                {
+                    var lineHeight = Math.Max(1.5f, h * 0.18f);
+                    var lineWidth = Math.Max(BarLayout.EmptyBarWidth, bar.Width - h / 2f);
+                    Fill(AddBarShape(slide, MsoShapeRectangle, new Box(bar.Left, bar.Top + (h - lineHeight) / 2f, lineWidth, lineHeight), index), color);
+                    var dot = new Box(Math.Max(bar.Left, bar.Right - h), bar.Top, h, h);
+                    Fill(AddBarShape(slide, MsoShapeOval, dot, index), color);
+                    right = dot.Right;
+                    break;
+                }
+                case BarStyle.Blocks:
+                    foreach (var piece in BarLayout.Pieces(bar, h * 0.82f, h * 0.18f))
+                    {
+                        Fill(AddBarShape(slide, MsoShapeRectangle, piece, index), color);
+                        right = piece.Right;
+                    }
+                    break;
+                case BarStyle.Stripes:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
+                    shape.Fill.Patterned(MsoPatternWideUpwardDiagonal);
+                    shape.Fill.ForeColor.RGB = BarColor.ToOle(color);
+                    shape.Fill.BackColor.RGB = BarColor.ToOle(BarColor.Tint(color, 0.55));
+                    break;
+                }
+                case BarStyle.Arrow:
+                    Fill(AddBarShape(slide, MsoShapePentagon, bar, index), color);
+                    break;
+                case BarStyle.Outline:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
+                    shape.Fill.Solid();
+                    shape.Fill.ForeColor.RGB = BarColor.ToOle(BarColor.Tint(color, 0.85));
+                    shape.Line.Visible = MsoTrue;
+                    shape.Line.ForeColor.RGB = BarColor.ToOle(color);
+                    shape.Line.Weight = Math.Max(1.5f, h * 0.14f);
+                    break;
+                }
+                case BarStyle.Shadow:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
+                    Fill(shape, color);
+                    shape.Shadow.Visible = MsoTrue;
+                    shape.Shadow.ForeColor.RGB = 0;
+                    shape.Shadow.Transparency = 0.75f;
+                    shape.Shadow.Blur = 0f;
+                    shape.Shadow.OffsetX = h * 0.18f;
+                    shape.Shadow.OffsetY = h * 0.22f;
+                    break;
+                }
+                case BarStyle.Solid3D:
+                {
+                    dynamic shape = AddBarShape(slide, MsoShapeRectangle, bar, index);
+                    shape.Fill.TwoColorGradient(MsoGradientHorizontal, 1);
+                    shape.Fill.ForeColor.RGB = BarColor.ToOle(color);
+                    shape.Fill.BackColor.RGB = BarColor.ToOle(BarColor.Shade(color, 0.45));
+                    break;
+                }
+                case BarStyle.Slant:
+                {
+                    var cut = h * 0.55f;
+                    if (bar.Width <= cut * 2f)
+                    {
+                        Fill(AddBarShape(slide, MsoShapeRectangle, bar, index), color);
+                        break;
+                    }
+                    dynamic s = slide;
+                    dynamic builder = s.Shapes.BuildFreeform(MsoEditingAuto, bar.Left, bar.Top);
+                    builder.AddNodes(MsoSegmentLine, MsoEditingAuto, bar.Right, bar.Top);
+                    builder.AddNodes(MsoSegmentLine, MsoEditingAuto, bar.Right - cut, bar.Bottom);
+                    builder.AddNodes(MsoSegmentLine, MsoEditingAuto, bar.Left, bar.Bottom);
+                    builder.AddNodes(MsoSegmentLine, MsoEditingAuto, bar.Left, bar.Top);
+                    Fill(MarkBar(builder.ConvertToShape(), index), color);
+                    break;
+                }
+                case BarStyle.Dots:
+                    foreach (var piece in BarLayout.Pieces(bar, h * 0.75f, h * 0.35f))
+                    {
+                        Fill(AddBarShape(slide, MsoShapeOval, piece, index), color);
+                        right = piece.Right;
+                    }
+                    break;
+                case BarStyle.ThinLine:
+                {
+                    var lineHeight = Math.Max(2f, h * 0.36f);
+                    Fill(AddBarShape(slide, MsoShapeRectangle, new Box(bar.Left, bar.Top + (h - lineHeight) / 2f, bar.Width, lineHeight), index), color);
+                    break;
+                }
+                default:
+                    Fill(AddBarShape(slide, MsoShapeRectangle, bar, index), color);
+                    break;
+            }
+            return right;
+        }
+
+        private static object AddBarShape(object slide, int type, Box box, int index)
+        {
+            dynamic s = slide;
+            return MarkBar(s.Shapes.AddShape(type, box.Left, box.Top, box.Width, box.Height), index);
+        }
+
+        /// <summary>アドインが描いた棒だと分かる印を付け、枠線を消す。</summary>
+        private static object MarkBar(object shape, int index)
+        {
+            dynamic bar = shape;
+            bar.Line.Visible = MsoFalse;
+            bar.Tags.Add(QuestionSpec.TagDrawn, "1");
+            bar.Tags.Add(QuestionSpec.TagBar, (index + 1).ToString(CultureInfo.InvariantCulture));
+            return shape;
+        }
+
+        private static void Fill(object shape, int color)
+        {
+            dynamic bar = shape;
+            bar.Fill.Solid();
+            bar.Fill.ForeColor.RGB = BarColor.ToOle(color);
         }
 
         /// <summary>前にアドインが描いた図形だけを消す。利用者が置いた図形には触らない。</summary>
@@ -681,7 +985,7 @@ namespace Keypoll.PowerPointAddIn
             }
         }
 
-        private static void AddText(object slide, Box area, string text, float fontSize, int anchor)
+        private static object AddText(object slide, Box area, string text, float fontSize, int anchor, int alignment)
         {
             dynamic s = slide;
             dynamic box = s.Shapes.AddTextbox(MsoTextOrientationHorizontal, area.Left, area.Top, area.Width, area.Height);
@@ -690,13 +994,16 @@ namespace Keypoll.PowerPointAddIn
             frame.AutoSize = PpAutoSizeNone;
             frame.MarginLeft = 0f;
             frame.MarginRight = 0f;
+            frame.MarginTop = 0f;
+            frame.MarginBottom = 0f;
             frame.VerticalAnchor = anchor;
             dynamic range = frame.TextRange;
             range.Text = text;
             range.Font.Size = fontSize;
-            range.ParagraphFormat.Alignment = PpAlignCenter;
+            range.ParagraphFormat.Alignment = alignment;
             box.Height = area.Height;
             box.Tags.Add(QuestionSpec.TagDrawn, "1");
+            return box;
         }
 
         // ---- スライドとタグ ----
@@ -766,6 +1073,8 @@ namespace Keypoll.PowerPointAddIn
             else if (Tag(slide, QuestionSpec.TagResultOf).Length > 0)
             {
                 SetSlideInfo("このスライド：結果スライド");
+                _style = StyleOf(slide);
+                Invalidate(Ribbon.BarStyle);
             }
             else
             {
