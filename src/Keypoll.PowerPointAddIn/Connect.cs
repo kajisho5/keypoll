@@ -483,7 +483,7 @@ namespace Keypoll.PowerPointAddIn
             if (id.Length == 0) id = Guid.NewGuid().ToString("N");
             var spec = QuestionSpec.Create(id, _kind, _choices, _correct, _timeLimit);
             WriteSpec(slide, spec);
-            EnsureSteps(slide);
+            EnsureSteps(slide, spec);
             if (Tag(slide, QuestionSpec.TagStyle).Length == 0)
                 SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
             ShowSlideInfo(slide);
@@ -530,7 +530,7 @@ namespace Keypoll.PowerPointAddIn
                     continue;
                 }
                 WriteSpec(slide, spec);
-                EnsureSteps(slide);
+                EnsureSteps(slide, spec);
                 SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
                 HideLegacyShapes(slide);
                 ClearDrawn(slide);
@@ -620,19 +620,37 @@ namespace Keypoll.PowerPointAddIn
         }
 
         /// <summary>
-        /// スライドショーで「ボタンで受付開始、もう一度ボタンで結果表示」になるよう、クリックで進む段取りを2つ入れる。
+        /// スライドショーで「ボタンで受付開始、もう一度で締切、もう一度で結果表示」になるよう、クリックで進む段取りを入れる
+        /// （旧ソフトと同じ3回。結果を質問スライドに出さない数字入力と出席確認は、開始と締切の2回）。
         /// 見えない目印の図形にアニメーションを付けておき、PowerPoint がそれを進めたときの出来事で動く。
         /// </summary>
-        private static void EnsureSteps(object slide)
+        private static void EnsureSteps(object slide, QuestionSpec spec)
         {
             dynamic s = slide;
-            var has = new HashSet<string>();
+            var wanted = spec.HasChoices
+                ? new[] { QuestionSpec.StepStart, QuestionSpec.StepClose, QuestionSpec.StepShow }
+                : new[] { QuestionSpec.StepStart, QuestionSpec.StepClose };
+            var has = new List<string>();
             dynamic shapes = s.Shapes;
-            var total = (int)shapes.Count;
-            for (var i = 1; i <= total; i++) has.Add((string)shapes.Item(i).Tags.Item(QuestionSpec.TagStep) ?? "");
-            foreach (var step in new[] { QuestionSpec.StepStart, QuestionSpec.StepShow })
+            for (var i = 1; i <= (int)shapes.Count; i++)
             {
-                if (has.Contains(step)) continue;
+                var step = (string)shapes.Item(i).Tags.Item(QuestionSpec.TagStep) ?? "";
+                if (step.Length > 0) has.Add(step);
+            }
+            if (has.Count == wanted.Length && Array.TrueForAll(wanted, has.Contains))
+            {
+                SetTag(slide, QuestionSpec.TagStep, "1");
+                return;
+            }
+            // 段取りの数が違う（前のバージョンで作った、質問の種類を変えた）ときは、順番が狂わないように作り直す。
+            // 図形を消すと、付けたアニメーションも消える
+            for (var i = (int)shapes.Count; i >= 1; i--)
+            {
+                dynamic old = shapes.Item(i);
+                if (((string)old.Tags.Item(QuestionSpec.TagStep) ?? "").Length > 0) old.Delete();
+            }
+            foreach (var step in wanted)
+            {
                 dynamic mark = shapes.AddShape(MsoShapeRectangle, 0f, 0f, 1f, 1f);
                 mark.Fill.Visible = MsoFalse;
                 mark.Line.Visible = MsoFalse;
@@ -1151,7 +1169,7 @@ namespace Keypoll.PowerPointAddIn
 
         /// <summary>
         /// スライドショーで、クリックで進む段取りが1つ進んだ。
-        /// 質問スライドの目印なら、1つ目で受付を始め、2つ目で締め切って結果を出す。
+        /// 質問スライドの目印なら、1つ目で受付を始め、2つ目で締め切り、3つ目で結果を出す。
         /// </summary>
         internal void HandleSlideShowNextClick(object window, object effect)
         {
@@ -1179,8 +1197,17 @@ namespace Keypoll.PowerPointAddIn
                     ClearDrawn(slide);
                     StartVoting(spec, true, slide);
                 }
+                else if (step == QuestionSpec.StepClose)
+                {
+                    // バックアップ（見るだけ）は締め切らない。メイン PC が締め切るまで回答数を見続ける
+                    if (WatchOnly || _activeId != spec.Id) return;
+                    if (CloseVoting(spec.Id) == null && _closedTallies.TryGetValue(spec.Id, out var done))
+                        ShowBox(done.Responded.ToString(CultureInfo.InvariantCulture) + "　締切", false);
+                    else ShowBox("締め切れていません", true);
+                }
                 else if (step == QuestionSpec.StepShow)
                 {
+                    // 締切の段取りが無いスライド（バージョン 0.12.0 までに作った物）は、ここで締め切る
                     if (_activeId == spec.Id) CloseVoting(spec.Id);
                     HideBox();
                     ShowInPlace(slide, spec);
