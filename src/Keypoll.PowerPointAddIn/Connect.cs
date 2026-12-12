@@ -437,6 +437,7 @@ namespace Keypoll.PowerPointAddIn
                     case Ribbon.MakeQuestion: MakeQuestion(); break;
                     case Ribbon.ClearQuestion: ClearQuestion(); break;
                     case Ribbon.AddResult: AddResultSlide(); break;
+                    case Ribbon.ImportLegacy: ImportLegacy(); break;
                     case Ribbon.Open: OpenFromButton(); break;
                     case Ribbon.Close: CloseFromButton(); break;
                 }
@@ -480,12 +481,7 @@ namespace Keypoll.PowerPointAddIn
             var id = Tag(slide, QuestionSpec.TagId);
             if (id.Length == 0) id = Guid.NewGuid().ToString("N");
             var spec = QuestionSpec.Create(id, _kind, _choices, _correct, _timeLimit);
-            SetTag(slide, QuestionSpec.TagCorrect, spec.Correct.ToString(CultureInfo.InvariantCulture));
-            SetTag(slide, QuestionSpec.TagTime, spec.TimeLimit.ToString(CultureInfo.InvariantCulture));
-            SetTag(slide, QuestionSpec.TagId, spec.Id);
-            SetTag(slide, QuestionSpec.TagKind, spec.KindWord);
-            SetTag(slide, QuestionSpec.TagChoices, spec.Choices.ToString(CultureInfo.InvariantCulture));
-            SetTag(slide, QuestionSpec.TagMax, spec.Max.ToString(CultureInfo.InvariantCulture));
+            WriteSpec(slide, spec);
             EnsureSteps(slide);
             if (Tag(slide, QuestionSpec.TagStyle).Length == 0)
                 SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
@@ -495,6 +491,100 @@ namespace Keypoll.PowerPointAddIn
             ClearDrawn(slide);
             if (spec.HasChoices && !DrawInPlace(slide, spec, null))
                 SetDetail("答えの行が足りないため、このスライドには棒を出しません。本文に答えを1行ずつ書いてください");
+        }
+
+        /// <summary>
+        /// 開いているプレゼンテーションの中の、旧ソフト（PowerCom Elite）で作った質問スライドを、keypoll の質問にする。
+        /// 旧ソフトのタグは消さない。旧ソフトが置いたグラフと残り時間の図形は、消さずに隠す。
+        /// もう keypoll の質問になっているスライドには触らない。
+        /// </summary>
+        private void ImportLegacy()
+        {
+            dynamic app = _app;
+            if ((int)app.Windows.Count == 0) throw new UserProblem("先にプレゼンテーションを開いてください。");
+            dynamic slides = app.ActiveWindow.Presentation.Slides;
+            var count = (int)slides.Count;
+            var done = 0;
+            var already = 0;
+            var notes = new List<string>();
+            for (var i = 1; i <= count; i++)
+            {
+                object slide = slides.Item(i);
+                var number = i.ToString(CultureInfo.InvariantCulture) + " 枚目：";
+                var legacy = LegacyQuestion.Read(name => LegacyTag(slide, name), out var skip);
+                if (skip != null) notes.Add(number + skip + "（取り込んでいません）");
+                if (legacy == null) continue;
+                if (Tag(slide, QuestionSpec.TagId).Length > 0)
+                {
+                    already++;
+                    continue;
+                }
+                var spec = QuestionSpec.FromTags(Guid.NewGuid().ToString("N"), QuestionSpec.WordOf(legacy.Kind),
+                    legacy.Choices.ToString(CultureInfo.InvariantCulture), legacy.Max.ToString(CultureInfo.InvariantCulture),
+                    legacy.Correct.ToString(CultureInfo.InvariantCulture), legacy.TimeLimit.ToString(CultureInfo.InvariantCulture), out var problem);
+                if (spec == null)
+                {
+                    notes.Add(number + "設定を読み替えられませんでした（取り込んでいません）");
+                    continue;
+                }
+                WriteSpec(slide, spec);
+                EnsureSteps(slide);
+                SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
+                HideLegacyShapes(slide);
+                ClearDrawn(slide);
+                done++;
+                if (legacy.Note != null) notes.Add(number + legacy.Note);
+                if (spec.HasChoices && !DrawInPlace(slide, spec, null))
+                    notes.Add(number + "答えが1つの枠に1行ずつ書かれていないため、このスライドの上には棒を出せません。「結果スライドを後ろに追加」を使ってください");
+            }
+            if (done == 0 && already == 0 && notes.Count == 0)
+                throw new UserProblem("このファイルには、旧ソフトで作った質問スライドが見つかりませんでした。");
+            var message = "旧ソフトの質問を " + done.ToString(CultureInfo.InvariantCulture) + " 枚、取り込みました。"
+                + (already > 0 ? "\r\n取り込み済みの " + already.ToString(CultureInfo.InvariantCulture) + " 枚は、そのままにしました。" : "")
+                + (notes.Count > 0 ? "\r\n\r\n気をつける点：\r\n" + string.Join("\r\n", notes) : "")
+                + "\r\n\r\n元のファイルを残すため、「名前を付けて保存」で別の名前にして保存してください。";
+            SetDetail("旧ソフトの質問を " + done.ToString(CultureInfo.InvariantCulture) + " 枚、取り込みました");
+            ShowMessage(message);
+        }
+
+        /// <summary>旧ソフトのタグ。スライドに無ければ、旧ソフトのグラフの図形（powercom_poller）のタグを見る。</summary>
+        private static string LegacyTag(object slide, string name)
+        {
+            var value = Tag(slide, name);
+            if (value.Length > 0) return value;
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            for (var i = (int)shapes.Count; i >= 1; i--)
+            {
+                dynamic shape = shapes.Item(i);
+                if ((string)shape.Name == LegacyQuestion.PollerShape) return (string)shape.Tags.Item(name) ?? "";
+            }
+            return "";
+        }
+
+        /// <summary>旧ソフトが置いたグラフと残り時間の図形を隠す（旧ソフトの無い PC では、動かない絵として残るため）。</summary>
+        private static void HideLegacyShapes(object slide)
+        {
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            for (var i = (int)shapes.Count; i >= 1; i--)
+            {
+                dynamic shape = shapes.Item(i);
+                var name = (string)shape.Name;
+                if (name != LegacyQuestion.PollerShape && name != LegacyQuestion.CountdownShape) continue;
+                shape.Visible = MsoFalse;
+                shape.Tags.Add(LegacyQuestion.TagHidden, "1");
+            }
+        }
+
+        private static void WriteSpec(object slide, QuestionSpec spec)
+        {
+            SetTag(slide, QuestionSpec.TagCorrect, spec.Correct.ToString(CultureInfo.InvariantCulture));
+            SetTag(slide, QuestionSpec.TagTime, spec.TimeLimit.ToString(CultureInfo.InvariantCulture));
+            SetTag(slide, QuestionSpec.TagId, spec.Id);
+            SetTag(slide, QuestionSpec.TagKind, spec.KindWord);
+            SetTag(slide, QuestionSpec.TagChoices, spec.Choices.ToString(CultureInfo.InvariantCulture));
+            SetTag(slide, QuestionSpec.TagMax, spec.Max.ToString(CultureInfo.InvariantCulture));
         }
 
         /// <summary>

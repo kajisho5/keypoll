@@ -27,6 +27,7 @@ namespace Keypoll.PowerPointAddIn.Tests
         public AddInFlowTests()
         {
             _app.Windows.Add(_editWindow);
+            _editWindow.Presentation = _presentation;
             LinkPipe.Settings = new LinkSettings(); // つなぐ先は、テストごとに「この PC」から始める
             _addIn.SaveLink = saved => _savedLink = saved; // 利用者の設定ファイルには書かない
             _addIn.ShowMessage = _messages.Add;
@@ -498,6 +499,85 @@ namespace Keypoll.PowerPointAddIn.Tests
             // 受付していないのに「締切」を押したら、受信機アプリの返事をそのまま知らせる
             Press(Ribbon.Close);
             Assert.Empty(_messages); // 受信機アプリは、締切済みの質問をもう一度締め切っても失敗にしない
+        }
+
+        [Fact]
+        public void 旧ソフトで作った質問スライドを取り込む()
+        {
+            // 何も無いファイル
+            NewSlide("ごあいさつ");
+            Press(Ribbon.ImportLegacy);
+            Assert.Contains("見つかりませんでした", Assert.Single(_messages));
+            _messages.Clear();
+
+            // 旧ソフトの質問：1つ選ぶ・5択・正解 1。タグはスライドに付いている
+            var single = NewSlide("いちばん人口の多い町は？");
+            single.Shapes.AddBody("みなと町\rやま町\rかわ町\rもり町\rはま町");
+            foreach (var pair in new[] { ("ANSWERTYPE", "1"), ("ELECTNUM", "1"), ("POINT", "~10~0~0~0~0"), ("CORRECTITEM", "1"), ("ISUSETIMER", "False"), ("COUNTDOWN", "10") })
+                single.Tags.Add(pair.Item1, pair.Item2);
+            var chart = single.Shapes.AddNamed("powercom_poller", "");
+            var clock = single.Shapes.AddNamed("powercom_countdown", "10");
+            var userShape = single.Shapes.AddUserShape();
+            // 複数選ぶ・3択・タイマー 20 秒。タグは、旧ソフトのグラフの図形にだけ付いている
+            var multi = NewSlide("行ったことのある所は？");
+            multi.Shapes.AddBody("海\r山\r川");
+            var multiChart = multi.Shapes.AddNamed("powercom_poller", "");
+            foreach (var pair in new[] { ("ANSWERTYPE", "9"), ("ELECTNUM", "2"), ("POINT", "0~0~0~0"), ("ISUSETIMER", "True"), ("COUNTDOWN", "20") })
+                multiChart.Tags.Add(pair.Item1, pair.Item2);
+            // 目盛りで答える質問：答えが1つの枠に並んでいない
+            var scale = NewSlide("満足していますか？");
+            scale.Tags.Add("ANSWERTYPE", "1");
+            scale.Tags.Add("POINT", "0~0~0~0~0~0");
+            // 対応していない種類
+            var election = NewSlide("役員を選んでください");
+            election.Tags.Add("ANSWERTYPE", "14");
+            election.Tags.Add("POINT", "0~0~0~0");
+
+            Press(Ribbon.ImportLegacy);
+
+            var message = Assert.Single(_messages);
+            Assert.StartsWith("旧ソフトの質問を 3 枚、取り込みました。", message);
+            Assert.Contains("4 枚目：答えが1つの枠に1行ずつ書かれていない", message);
+            Assert.Contains("5 枚目：この種類の質問（旧ソフトの種類 14）には、まだ対応していません（取り込んでいません）", message);
+            Assert.Contains("別の名前にして保存", message);
+            _messages.Clear();
+
+            Assert.Equal(32, single.Tags.Item("KEYPOLL_ID").Length);
+            Assert.Equal("singleChoice", single.Tags.Item("KEYPOLL_KIND"));
+            Assert.Equal("5", single.Tags.Item("KEYPOLL_CHOICES"));
+            Assert.Equal("1", single.Tags.Item("KEYPOLL_CORRECT"));
+            Assert.Equal("0", single.Tags.Item("KEYPOLL_TIME")); // 旧ソフトでタイマーを使わない設定
+            Assert.Equal("1", single.Tags.Item("KEYPOLL_STEP"));
+            Assert.Equal("1", single.Tags.Item("ANSWERTYPE")); // 旧ソフトのタグは残す
+            // 旧ソフトの図形は、消さずに隠す。利用者の図形には触らない
+            Assert.Contains(chart, single.Shapes.All);
+            Assert.Equal(0, chart.Visible);
+            Assert.Equal(0, clock.Visible);
+            Assert.Equal(-1, userShape.Visible);
+            // 答えの下に見本の棒が出る。正解の印つき
+            Assert.All(Enumerable.Range(1, 5), n => Assert.Single(single.Bars(n)));
+            Assert.Equal("–%　正解", single.Drawn.First(s => s.Kind == "text").TextFrame.TextRange.Text);
+
+            Assert.Equal("multiChoice", multi.Tags.Item("KEYPOLL_KIND"));
+            Assert.Equal("3", multi.Tags.Item("KEYPOLL_CHOICES"));
+            Assert.Equal("2", multi.Tags.Item("KEYPOLL_MAX"));
+            Assert.Equal("20", multi.Tags.Item("KEYPOLL_TIME"));
+            Assert.Equal(0, multiChart.Visible);
+
+            Assert.Equal("5", scale.Tags.Item("KEYPOLL_CHOICES"));
+            Assert.Empty(scale.Drawn);
+            Assert.Equal("", election.Tags.Item("KEYPOLL_ID"));
+
+            // 選ぶと、読み替えた設定がタブに出る
+            Select(multi);
+            _addIn.HandleSlideSelectionChanged(new FakeRange(multi));
+            Assert.Equal("このスライド：質問（複数選ぶ・3択・20 秒）", Label(Ribbon.SlideInfo));
+
+            // もう一度押しても、取り込み済みのスライドの識別子は変わらない
+            var id = single.Tags.Item("KEYPOLL_ID");
+            Press(Ribbon.ImportLegacy);
+            Assert.StartsWith("旧ソフトの質問を 0 枚、取り込みました。\r\n取り込み済みの 3 枚は、そのままにしました。", Assert.Single(_messages));
+            Assert.Equal(id, single.Tags.Item("KEYPOLL_ID"));
         }
 
         [Fact]

@@ -133,6 +133,62 @@ public class AddInLinkTests
         Assert.Equal(AddInRegistration.ReceiverPathFileName, ReceiverLauncher.PathFileName);
     }
 
+    private static LegacyQuestion? Legacy(out string? skip, params (string Name, string Value)[] tags) =>
+        LegacyQuestion.Read(name => tags.FirstOrDefault(t => t.Name == name).Value ?? "", out skip);
+
+    [Fact]
+    public void 旧ソフトの質問の設定を読み替える()
+    {
+        // 値は、旧ソフトに付いてくるサンプルのパワポに入っている物と同じ形
+        var single = Legacy(out var skip, ("ANSWERTYPE", "1"), ("ELECTNUM", "1"), ("POINT", "~10~0~0~0~0"), ("CORRECTITEM", "1"), ("ISUSETIMER", "False"), ("COUNTDOWN", "10"))!;
+        Assert.Null(skip);
+        Assert.Equal((SpecKind.SingleChoice, 5, 1, 1, 0), (single.Kind, single.Choices, single.Max, single.Correct, single.TimeLimit));
+        Assert.Null(single.Note);
+
+        var yesNo = Legacy(out _, ("ANSWERTYPE", "1"), ("POINT", "0~0~0"), ("ISUSETIMER", "True"), ("COUNTDOWN", "25"))!;
+        Assert.Equal((SpecKind.SingleChoice, 2, 0, 25), (yesNo.Kind, yesNo.Choices, yesNo.Correct, yesNo.TimeLimit));
+
+        var multi = Legacy(out _, ("ANSWERTYPE", "9"), ("ELECTNUM", "10"), ("POINT", "0~0~0~0~0~0~0~0~0~0~0"))!;
+        Assert.Equal((SpecKind.MultiChoice, 10, 10), (multi.Kind, multi.Choices, multi.Max));
+        Assert.Equal(3, Legacy(out _, ("ANSWERTYPE", "9"), ("ELECTNUM", "3"), ("POINT", "0~0~0~0~0~0"))!.Max);
+        Assert.Equal(5, Legacy(out _, ("ANSWERTYPE", "9"), ("ELECTNUM", "99"), ("POINT", "0~0~0~0~0~0"))!.Max); // 選択肢より多い指定は、選択肢の数まで
+
+        var range = Legacy(out _, ("ANSWERTYPE", "10"), ("POINT", "0~0~0~0~0~0~0~0"), ("RANGEFROM", "20~30"))!;
+        Assert.Equal(SpecKind.Number, range.Kind);
+        Assert.Contains("区分ごとの棒は出ません", range.Note);
+
+        // 読み替えた物は、そのまま keypoll のタグとして読める
+        var spec = QuestionSpec.FromTags("q-1", QuestionSpec.WordOf(single.Kind), "5", "1", "1", "0", out var problem);
+        Assert.Null(problem);
+        Assert.Equal("1つ選ぶ・5択・正解 1", spec!.Describe());
+        // 選べる秒数の一覧に無い制限時間（25 秒）も、そのまま使える
+        Assert.Equal(25, QuestionSpec.FromTags("q-1", "singleChoice", "2", "1", "0", "25", out _)!.TimeLimit);
+    }
+
+    [Theory]
+    [InlineData("14", "0~0~0~0~0~0~0~0~0", "まだ対応していません")] // 選挙
+    [InlineData("15", "0~100~95", "まだ対応していません")]          // 順位づけ
+    [InlineData("abc", "0~0~0", "種類が読めません")]
+    [InlineData("1", "", "選択肢の数が読めません")]
+    [InlineData("1", "0~0", "選択肢の数が読めません")]               // 1択
+    [InlineData("1", "0~0~0~0~0~0~0~0~0~0~0~0", "選択肢の数が読めません")] // 11択
+    public void 旧ソフトの質問で取り込めない物は_理由を返す(string type, string point, string reason)
+    {
+        Assert.Null(Legacy(out var skip, ("ANSWERTYPE", type), ("POINT", point)));
+        Assert.Contains(reason, skip);
+    }
+
+    [Fact]
+    public void 旧ソフトの質問でないスライドと_読めない正解()
+    {
+        Assert.Null(Legacy(out var skip));
+        Assert.Null(skip);
+        var odd = Legacy(out _, ("ANSWERTYPE", "1"), ("POINT", "0~0~0~0"), ("CORRECTITEM", "1~3"))!;
+        Assert.Equal(0, odd.Correct);
+        Assert.Contains("取り込めませんでした", odd.Note);
+        Assert.Contains("まだ対応していません", Legacy(out _, ("ANSWERTYPE", "9"), ("POINT", "0~0~0~0"), ("CORRECTITEM", "2"))!.Note);
+    }
+
     [Fact]
     public void 状態と締切と集計の頼みごとが通る()
     {
