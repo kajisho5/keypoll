@@ -69,7 +69,6 @@ jobs:
         env:
           KEYPOLL_EXE: ${{ github.workspace }}\out\keypoll.exe
         run: |
-          dotnet tool install --global dotnet-stack
           dotnet test tests/Keypoll.PowerPointAddIn.Tests -c Release
 
       # 受信機アプリが途中で落ちたときは、その記録を出す

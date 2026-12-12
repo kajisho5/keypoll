@@ -906,6 +906,8 @@ namespace Keypoll.PowerPointAddIn
             if (!reply.Ok) throw new UserProblem(reply.Error.Length > 0 ? reply.Error : "受信機アプリから返事がありません。");
             ApplyReply(reply, _generation);
             _checkWatch = true;
+            // 押す前に頼んであった状態の返事は、チェックが始まる前の物。それを進み具合として読むと、ここで見続けるのをやめてしまうので捨てる
+            _poll = null;
             BeginPoll();
             if (_timer != null) _timer.Start();
         }
