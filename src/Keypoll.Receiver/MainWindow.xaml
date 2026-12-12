@@ -17,6 +17,7 @@
         <SolidColorBrush x:Key="Amber" Color="#F2A900" />
         <SolidColorBrush x:Key="Red" Color="#D8342A" />
         <SolidColorBrush x:Key="Dark" Color="#17181A" />
+        <SolidColorBrush x:Key="Green" Color="#2A7A4B" />
 
         <!-- 機器の押しボタン。角を立て、影とグラデーションは使わない -->
         <Style x:Key="Key" TargetType="Button">
@@ -115,6 +116,9 @@
         </DataTemplate>
         <DataTemplate x:Key="WarnLamp">
             <Path Data="M6,1 L11.5,11 L0.5,11 Z" Fill="{StaticResource Amber}" Width="12" Height="12" VerticalAlignment="Center" />
+        </DataTemplate>
+        <DataTemplate x:Key="OkLamp">
+            <Ellipse Width="10" Height="10" Fill="#46C277" VerticalAlignment="Center" />
         </DataTemplate>
         <Style x:Key="LampByIsStop" TargetType="ContentControl">
             <Setter Property="Focusable" Value="False" />
@@ -249,6 +253,8 @@
                                     <ContentControl ContentTemplate="{StaticResource WarnLamp}" Content="" Focusable="False" />
                                     <TextBlock Text="{Binding WarnText}" FontSize="12" FontWeight="Bold" Margin="3,0,0,0" />
                                 </StackPanel>
+                                <ContentControl ContentTemplate="{StaticResource OkLamp}" Content="" Focusable="False" Margin="0,0,4,0"
+                                                Visibility="{Binding IsAllOk, Converter={StaticResource Show}}" />
                                 <TextBlock Text="{Binding QuietText}" FontSize="12" Foreground="{StaticResource Sub}"
                                            Visibility="{Binding IsQuiet, Converter={StaticResource Show}}" />
                             </StackPanel>
@@ -300,7 +306,10 @@
                         </ItemsControl>
                         <WrapPanel Grid.Row="1" Margin="0,8,0,0">
                             <TextBlock Style="{StaticResource Caption}" FontSize="13" Text="暗いマス＝まだ応答なし" Margin="0,0,20,0" />
-                            <TextBlock Style="{StaticResource Caption}" FontSize="13" Text="消灯＝問題なし" Margin="0,0,20,0" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
+                                <Rectangle Width="12" Height="12" Fill="{StaticResource Green}" VerticalAlignment="Center" />
+                                <TextBlock Style="{StaticResource Caption}" FontSize="13" Text="緑＝疎通あり（問題なし）" Margin="6,0,0,0" />
+                            </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
                                 <ContentControl ContentTemplate="{StaticResource WarnLamp}" Content="" Focusable="False" />
                                 <TextBlock Style="{StaticResource Caption}" FontSize="13" Text="注意（電池が少ない、電波が弱い）" Margin="6,0,0,0" />

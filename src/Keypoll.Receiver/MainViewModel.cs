@@ -23,6 +23,8 @@ public static class Palette
     public static readonly Brush Amber = Make("#F2A900");
     public static readonly Brush Red = Make("#D8342A");
     public static readonly Brush Link = Make("#46C277");
+    /// <summary>疎通が取れて問題のない台。注意と停止より一段暗くして、異常が埋もれないようにする。</summary>
+    public static readonly Brush Green = Make("#2A7A4B");
     public static readonly Brush Dark = Make("#17181A");
     public static readonly Brush White = Make("#FFFFFF");
 
@@ -48,7 +50,7 @@ public sealed class RelayCommand(Action<object?> run, Func<bool>? can = null) : 
 public sealed record CellVm(string Number, string Label, Brush Background, Brush Foreground, Brush Border, bool HasLabel);
 
 public sealed record CaseTabVm(int Index, string Label, bool IsCurrent, bool HasStop, string StopText, bool HasWarn, string WarnText,
-    bool IsQuiet, string QuietText, ICommand Select)
+    bool IsQuiet, string QuietText, bool IsAllOk, ICommand Select)
 {
     public Brush Background => IsCurrent ? Palette.Chassis : Palette.Panel;
     public Brush Border => IsCurrent ? Palette.Ink : Palette.Edge;
@@ -344,7 +346,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Tabs.Add(new CaseTabVm(index, $"{c.From}–{c.To}", index == _currentCase,
                 c.StopCount > 0, c.StopCount.ToString(CultureInfo.InvariantCulture),
                 c.WarnCount > 0, c.WarnCount.ToString(CultureInfo.InvariantCulture),
-                quiet, quietText, new RelayCommand(_ => SelectCase(index))));
+                quiet, quietText, quiet && quietText == "異常なし", new RelayCommand(_ => SelectCase(index))));
         }
 
         Cells.Clear();
@@ -410,7 +412,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             Verdict.Stop => new CellVm(number, Texts.CauseShort(s.Cause), Palette.Red, Palette.White, Palette.Red, true),
             Verdict.Warn => new CellVm(number, Texts.CauseShort(s.Cause), Palette.Amber, Palette.Dark, Palette.Amber, true),
-            Verdict.Ok => new CellVm(number, "", Palette.Cell, Palette.Sub, Palette.Edge, false),
+            Verdict.Ok => new CellVm(number, "", Palette.Green, Palette.White, Palette.Green, false),
             // まだ応答がない台は、応答済みの台より暗くして区別する
             _ => new CellVm(number, "", Palette.Chassis, Palette.Dim, Palette.Edge, false),
         };
