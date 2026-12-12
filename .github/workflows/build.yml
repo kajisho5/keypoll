@@ -44,7 +44,8 @@ jobs:
             @{ name = "normal-1000";  args = "--scenario normal --count 1000" },
             @{ name = "alert-250";    args = "--scenario alert --count 250" },
             @{ name = "checking-300"; args = "--scenario checking --count 300" },
-            @{ name = "idle-100";     args = "--scenario idle --count 100" }
+            @{ name = "idle-100";     args = "--scenario idle --count 100" },
+            @{ name = "settings-100"; args = "--scenario settings --count 100" }
           )
           foreach ($c in $cases) {
             $png = Join-Path (Resolve-Path shots) "$($c.name).png"
@@ -53,6 +54,123 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "撮影に失敗しました: $($c.name)（終了コード $($p.ExitCode)）" }
             if (-not (Test-Path $png)) { throw "画像ができていません: $($c.name)" }
           }
+
+      - name: アドインをビルドして配布物に入れる
+        shell: pwsh
+        run: |
+          dotnet build src/Keypoll.PowerPointAddIn -c Release
+          if ($LASTEXITCODE -ne 0) { throw "アドインのビルドに失敗しました" }
+          New-Item -ItemType Directory -Force out\addin | Out-Null
+          Copy-Item src\Keypoll.PowerPointAddIn\bin\Release\net48\Keypoll.PowerPointAddIn.dll out\addin\
+
+      # PowerPoint は無いので、PowerPoint の代わりの入れ物を使う。受信機アプリは本物（練習モード）を起動する
+      - name: アドインを受信機アプリにつないで動かす
+        env:
+          KEYPOLL_EXE: ${{ github.workspace }}\out\keypoll.exe
+        run: dotnet test tests/Keypoll.PowerPointAddIn.Tests -c Release
+
+      # PowerPoint と同じ探し方（名前から部品を探して読み込む）で、64ビットと32ビットの両方から呼べることを確かめる
+      - name: アドインを入れる・外すを確かめる
+        shell: pwsh
+        run: |
+          function Invoke-Keypoll([string]$option) {
+            $err = Join-Path $env:RUNNER_TEMP "keypoll-err.txt"
+            $p = Start-Process -FilePath out\keypoll.exe -ArgumentList $option -PassThru -Wait -RedirectStandardError $err
+            if ($p.ExitCode -ne 0) { throw "keypoll.exe $option が失敗しました: $(Get-Content $err -Raw)" }
+          }
+          $clsid = "HKCU\Software\Classes\CLSID\{BA85E24B-57F9-4D64-AE12-FCC956055071}"
+          $addin = "HKCU:\Software\Microsoft\Office\PowerPoint\Addins\Keypoll.PowerPointAddIn"
+          # 1) 登録の書き込みと消し込み（自動ビルドの利用者で）
+          Invoke-Keypoll "--install-addin"
+          if ((Get-ItemProperty $addin).LoadBehavior -ne 3) { throw "PowerPoint のアドイン一覧に、起動時に読み込む指定で入っていません" }
+          foreach ($view in @("/reg:64", "/reg:32")) {
+            reg query $clsid $view 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "入れたのに、部品の登録がありません（$view）" }
+          }
+          Invoke-Keypoll "--remove-addin"
+          if (Test-Path $addin) { throw "外したのに、PowerPoint のアドイン一覧に残っています" }
+          foreach ($view in @("/reg:64", "/reg:32")) {
+            reg query $clsid $view 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { throw "外したのに、部品の登録が残っています（$view）" }
+          }
+          if (Test-Path "$env:APPDATA\keypoll\addin\Keypoll.PowerPointAddIn.dll") { throw "外したのに、アドインのファイルが残っています" }
+
+          # 2) 呼び出し。自動ビルドの利用者は管理者の権限で動いていて、Windows は管理者の権限のソフトには
+          #    利用者ごとの登録を使わせない。PowerPoint はふつうの権限で動くので、管理者ではない利用者を作り、
+          #    その利用者として入れて、64ビットと32ビットの両方から呼び出す。
+          $pub = "C:\Users\Public\keypoll-check"
+          New-Item -ItemType Directory -Force $pub | Out-Null
+          Copy-Item out "$pub\out" -Recurse
+          @(
+            'On Error Resume Next',
+            'Set addIn = CreateObject("Keypoll.PowerPointAddIn")',
+            'If Err.Number <> 0 Then',
+            '  WScript.Echo "create failed: 0x" & Hex(Err.Number) & " " & Err.Description',
+            '  WScript.Quit 2',
+            'End If',
+            'xml = addIn.GetCustomUI("Microsoft.PowerPoint.Presentation")',
+            'If Err.Number <> 0 Then',
+            '  WScript.Echo "call failed: 0x" & Hex(Err.Number) & " " & Err.Description',
+            '  WScript.Quit 3',
+            'End If',
+            'If InStr(xml, "keypollTab") > 0 Then WScript.Echo "ribbon ok: " & Len(xml) & " chars"'
+          ) | Set-Content -Encoding ascii "$pub\check.vbs"
+          @(
+            '@echo off',
+            'cd /d %~dp0',
+            'whoami /groups | findstr /c:"Mandatory Label" > integrity.txt 2>&1',
+            'start /wait "" out\keypoll.exe --install-addin 2> install.txt',
+            'echo exit %errorlevel% >> install.txt',
+            '%WINDIR%\System32\cscript.exe //nologo check.vbs > call64.txt 2>&1',
+            '%WINDIR%\SysWOW64\cscript.exe //nologo check.vbs > call32.txt 2>&1',
+            'start /wait "" out\keypoll.exe --remove-addin 2> remove.txt',
+            'echo exit %errorlevel% >> remove.txt',
+            '%WINDIR%\System32\cscript.exe //nologo check.vbs > after64.txt 2>&1',
+            '%WINDIR%\SysWOW64\cscript.exe //nologo check.vbs > after32.txt 2>&1',
+            'echo done > done.txt'
+          ) | Set-Content -Encoding ascii "$pub\run.cmd"
+          icacls $pub /grant "Users:(OI)(CI)M" /T | Out-Null
+
+          $user = "kptest"
+          $pw = [guid]::NewGuid().ToString("N").Substring(0, 10) + "aA1!"
+          New-LocalUser -Name $user -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -Group "Users" -Member $user
+          # 仕事（タスク）として動かす権利は、この組に入れると付く（管理者の権限は付かない）
+          Add-LocalGroupMember -Group "Performance Log Users" -Member $user
+          try {
+            $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$pub\run.cmd`""
+            Register-ScheduledTask -TaskName "keypoll-addin-check" -Action $action -User "$env:COMPUTERNAME\$user" -Password $pw -RunLevel Limited | Out-Null
+            Start-ScheduledTask -TaskName "keypoll-addin-check"
+            for ($i = 0; $i -lt 240 -and -not (Test-Path "$pub\done.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+            $info = Get-ScheduledTaskInfo -TaskName "keypoll-addin-check"
+            Write-Host "タスクの結果: $($info.LastTaskResult)"
+            if (-not (Test-Path "$pub\done.txt")) {
+              # タスクが動かなかったときは、その利用者として直接始める
+              $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", (ConvertTo-SecureString $pw -AsPlainText -Force))
+              Start-Process cmd.exe -ArgumentList "/c `"$pub\run.cmd`"" -Credential $cred -WorkingDirectory $pub -LoadUserProfile -Wait
+            }
+          }
+          finally {
+            Unregister-ScheduledTask -TaskName "keypoll-addin-check" -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $user
+          }
+          $got = @{}
+          foreach ($name in @("integrity", "install", "call64", "call32", "remove", "after64", "after32")) {
+            $file = "$pub\$name.txt"
+            $got[$name] = if (Test-Path $file) { (Get-Content $file -Raw) + "" } else { "" }
+            Write-Host "$name : $($got[$name].Trim())"
+          }
+          if (-not (Test-Path "$pub\done.txt")) { throw "管理者ではない利用者での確認が、最後まで進みませんでした" }
+          if ($got["integrity"] -notmatch "Medium Mandatory Level") { throw "ふつうの権限になっていないため、確かめられません" }
+          if ($got["install"] -notmatch "exit 0") { throw "管理者ではない利用者で、アドインを入れられませんでした" }
+          foreach ($name in @("call64", "call32")) {
+            if ($got[$name] -notmatch "ribbon ok: \d+ chars") { throw "アドインを呼び出せませんでした（$name）" }
+          }
+          if ($got["remove"] -notmatch "exit 0") { throw "管理者ではない利用者で、アドインを外せませんでした" }
+          foreach ($name in @("after64", "after32")) {
+            if ($got[$name] -notmatch "create failed") { throw "外したのに、アドインを呼び出せてしまいました（$name）" }
+          }
+          $global:LASTEXITCODE = 0
 
       - name: 配布用にまとめる
         shell: pwsh
@@ -96,4 +214,4 @@ jobs:
           gh release create "v$VERSION" keypoll-*-win-x86.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "keypoll バージョン $VERSION" \
-            --notes "機器チェック画面の最初のバージョンです。練習モード（架空のデータ）で動きます。実機の受信機との通信は未確認です。zip を展開して keypoll.exe を実行してください。"
+            --notes "PowerPoint 用のアドインを足したバージョンです。受信機アプリの「設定」→「PowerPoint にアドインを入れる」で入ります。練習モード（架空のデータ）で動きます。本物の PowerPoint での動作と、実機の受信機との通信は未確認です。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"

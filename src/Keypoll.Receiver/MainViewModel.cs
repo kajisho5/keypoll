@@ -86,6 +86,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private Roster _roster = Roster.Empty;
     private readonly PollHost _pollHost;
     private readonly LinkServer _linkServer;
+    private AddInState _addInState;
+    private string _addInNote = "";
 
     public MainViewModel(AppSettings settings, string? notice, Dispatcher dispatcher,
         IReadOnlyDictionary<int, (double Volts, int Rf)?>? practiceScenario = null)
@@ -106,6 +108,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         DismissErrorCommand = new RelayCommand(_ => ErrorText = "");
         ToggleSettingsCommand = new RelayCommand(_ => ToggleSettings());
         ApplySettingsCommand = new RelayCommand(_ => ApplySettings());
+        InstallAddInCommand = new RelayCommand(_ => InstallAddIn());
+        RemoveAddInCommand = new RelayCommand(_ => RemoveAddIn(), () => _addInState != AddInState.NotInstalled);
+        _addInState = AddInInstaller.State();
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
         if (settings.Practice) TryConnect();
         Refresh();
@@ -124,6 +129,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand DismissErrorCommand { get; }
     public ICommand ToggleSettingsCommand { get; }
     public ICommand ApplySettingsCommand { get; }
+    public ICommand InstallAddInCommand { get; }
+    public ICommand RemoveAddInCommand { get; }
 
     public string DeviceName => _device.DisplayName;
     public bool IsPractice => _settings.Practice;
@@ -197,6 +204,53 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             ErrorText = $"通信部品を取り込めませんでした。（{ex.Message}）";
         }
+    }
+
+    public string AddInText => _addInNote.Length > 0 ? _addInNote : _addInState switch
+    {
+        AddInState.Installed => "PowerPoint 用アドイン：入っています",
+        AddInState.Stopped => "PowerPoint 用アドイン：PowerPoint に止められています。「PowerPoint にアドインを入れる」を押し直してください",
+        _ => "PowerPoint 用アドイン：入っていません",
+    };
+
+    private void InstallAddIn()
+    {
+        try
+        {
+            AddInInstaller.Install();
+            _addInNote = "PowerPoint 用アドイン：入れました。PowerPoint を開き直すと「keypoll」タブが出ます";
+            ErrorText = "";
+        }
+        catch (Exception ex) when (AddInInstaller.IsExpected(ex))
+        {
+            _addInNote = "";
+            ErrorText = AddInInstaller.Describe(ex);
+        }
+        RefreshAddInState();
+    }
+
+    private void RemoveAddIn()
+    {
+        try
+        {
+            _addInNote = AddInInstaller.Uninstall()
+                ? "PowerPoint 用アドイン：外しました"
+                : "PowerPoint 用アドイン：外しました。PowerPoint を開き直すと「keypoll」タブが消えます";
+            ErrorText = "";
+        }
+        catch (Exception ex) when (AddInInstaller.IsExpected(ex))
+        {
+            _addInNote = "";
+            ErrorText = AddInInstaller.Describe(ex);
+        }
+        RefreshAddInState();
+    }
+
+    private void RefreshAddInState()
+    {
+        _addInState = AddInInstaller.State();
+        Raise(nameof(AddInText));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     public Roster Roster => _roster;

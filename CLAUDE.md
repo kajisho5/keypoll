@@ -25,59 +25,62 @@
 dotnet test tests/Keypoll.Core.Tests
 dotnet build src/Keypoll.Receiver -c Release
 dotnet build src/Keypoll.PowerPointAddIn -c Release
+dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 ```
 
 - 受信機アプリ（WPF）は Linux でもビルドだけはできる。動かして見た目を確かめるのは、GitHub の自動ビルド（Windows）が撮る画像で行う（`screenshots` という成果物）。
-- 画面の撮影は `keypoll.exe --screenshot 画像.png --scenario alert --count 1000` の形。場面は `alert` `normal` `checking` `idle`。
+- 画面の撮影は `keypoll.exe --screenshot 画像.png --scenario alert --count 1000` の形。場面は `alert` `normal` `checking` `idle` `settings`。
+- `tests/Keypoll.PowerPointAddIn.Tests` は .NET Framework なので、Linux ではビルドだけ。実行は自動ビルド（Windows）で行う。PowerPoint の代わりの入れ物（`FakePowerPoint.cs`）と、本物の `keypoll.exe`（練習モード）につないで動かす。
+- 自動ビルドは `keypoll.exe --install-addin` と `--remove-addin` で、アドインの登録も確かめている（64ビットと32ビットの両方から呼び出す）。
+- アドインの登録は利用者ごと（HKCU）。Windows は、管理者の権限で動くソフトには利用者ごとの登録を使わせない（呼び出すと 0x80070002 になる）。自動ビルドは管理者の権限で動くので、呼び出しの確認だけは、管理者ではない利用者を作ってその利用者で行っている。「管理者として実行」した PowerPoint にはアドインは出ない。
 
 ## 作り
 
 | 場所 | 中身 | 土台 |
 | --- | --- | --- |
-| `src/Keypoll.Core` | 判定、ケース集計、投票の集計、通信の窓口、名簿、練習用の機器 | .NET 10 |
+| `src/Keypoll.Core` | 判定、ケース集計、投票の集計、通信の窓口、名簿、練習用の機器、アドインの登録内容 | .NET 10 |
 | `src/Keypoll.Receiver` | 受信機アプリ（機器チェックの画面）。32ビット | .NET 10、WPF |
-| `src/Keypoll.PowerPointAddIn` | パワポ用アドイン（作りかけ） | .NET Framework 4.8 |
-| `tests/Keypoll.Core.Tests` | Core のテスト | xUnit |
+| `src/Keypoll.PowerPointAddIn` | パワポ用アドイン | .NET Framework 4.8 |
+| `tests/Keypoll.Core.Tests` | Core のテストと、アドインのうち PowerPoint に触らない計算のテスト | xUnit |
+| `tests/Keypoll.PowerPointAddIn.Tests` | アドインを通しで動かすテスト（Windows だけ） | xUnit、.NET Framework 4.8 |
 
 - 受信機アプリが32ビットなのは、メーカーの通信部品が32ビット専用のため。
-- アドインが .NET Framework なのは、PowerPoint に読み込まれる部品はそれでしか作れないため。Core（.NET 10）は参照できないので、通信は `LinkPipe.cs` に別に書いてある。
+- アドインが .NET Framework なのは、PowerPoint に読み込まれる部品はそれでしか作れないため。Core（.NET 10）は参照できないので、通信は `LinkPipe.cs` に、質問の設定は `QuestionSpec.cs` に別に書いてある。食い違いは `AddInSharedTests.cs` が見つける。
 - 2つのソフトの間は、名前付きパイプ `keypoll-link` で、1行に JSON を1つ送り合う。頼みごとは `status` `start` `close` `tally` の4種類。
+- アドインは PowerPoint を `dynamic` で操作し、Office の部品は参照しない。使う機能の名前と番号は Microsoft の定義（NuGet の `Microsoft.Office.Interop.PowerPoint`、`MicrosoftOfficeCore`、`Microsoft.VisualStudio.Interop`）で確かめてある。新しい機能を使うときは、`FakePowerPoint.cs` にも同じ名前で足す。
+- アドインのファイル：`Connect.cs`（本体）、`Ribbon.cs`（タブの定義）、`QuestionSpec.cs`（スライドのタグ）、`BarLayout.cs`（棒グラフの置き場所）、`CountBox.cs`（発表者画面の回答数）、`LinkPipe.cs`（通信）。
+- アドインを入れる処理は `src/Keypoll.Receiver/AddInInstaller.cs`。DLL を `%APPDATA%\keypoll\addin` に写し、利用者ごとのレジストリ（HKCU）に書く。
 
 ## 今の状態と次にやること（2026-12-12 時点）
 
 ### できていること
 
-- 機器チェックの画面：バージョン 0.3.0 としてリリース済み。練習モード（架空のデータ）で動く。
-- 受信機アプリの中で、アドインからの頼みごとを受ける窓口が動く。練習モードでは架空の投票が集計に入る（テスト済み）。
-- アドインの部品のうち `LinkPipe.cs`（受信機アプリとの通信）と `CountBox.cs`（発表者画面の回答数の表示）。ビルドは通るが、動かしての確認はしていない。
+- 機器チェックの画面：練習モード（架空のデータ）で動く。
+- 受信機アプリの中で、アドインからの頼みごとを受ける窓口が動く。練習モードでは架空の投票が集計に入る。
+- パワポ用アドイン（バージョン 0.4.0）：
+  - タブ「keypoll」：受信機アプリの状態、質問の種類と選択肢の数、「このスライドを質問にする」「質問をやめる」「結果スライドを後ろに追加」「受付開始」「締切」。
+  - スライドショーで質問スライドに入ると受付を始め、出ると締め切る。結果スライドに入ると締め切って、棒グラフを図形で描く（数字入力は平均・最小・最大、出席確認は人数）。
+  - 受付中は 0.4 秒ごとに集計を取る。画面が2枚のときだけ、発表者側の画面に回答数を出す。
+  - 受信機アプリの「設定」に「PowerPoint にアドインを入れる」「アドインを外す」。
+- 自動ビルド（Windows）で確かめてあること：アドインと本物の受信機アプリ（練習モード）の間の通信、質問から結果までの流れ（PowerPoint は代わりの入れ物）、アドインの登録と呼び出し（64ビットと32ビット）。
 
-### 次にやること：アドインの本体
+### 次にやること
 
-`src/Keypoll.PowerPointAddIn/Connect.cs` をまだ書いていない。書く内容：
-
-1. PowerPoint に読み込まれる COM アドインのクラス（`IDTExtensibility2` と `IRibbonExtensibility`）。PowerPoint の操作は `dynamic` で行い、Office の部品は参照しない。
-2. リボンのタブ「keypoll」：受信機アプリの状態、質問の種類と選択肢の数、「このスライドを質問にする」「質問をやめる」「結果スライドを後ろに追加」「受付開始」「締切」。
-3. 質問の設定はスライドのタグに入れる（`KEYPOLL_ID` `KEYPOLL_KIND` `KEYPOLL_CHOICES` `KEYPOLL_MAX`）。結果スライドには `KEYPOLL_RESULT_OF`。
-4. スライドショーで質問スライドに入ったら受付を始め、出たら締め切る。結果スライドに入ったら締め切って、棒グラフを PowerPoint の図形で描く。
-5. 受付中は 0.4 秒ごとに集計を取り、`CountBox` の数字を更新する。画面が1枚のときは `CountBox` を出さない。
-6. 受信機アプリに「PowerPoint にアドインを入れる」「外す」のボタンを足す。利用者ごとのレジストリ（HKCU）に書くので、管理者の権限は要らない。64ビットと32ビットの両方の場所に書く。
-7. 自動ビルドで、アドインの DLL を配布物の `addin` フォルダに入れる。`keypoll.slnx` にアドインのプロジェクトを足す。
-
-確かめてある番号（Microsoft の部品の定義から読んだ物）：
-
-- PowerPoint のイベントの窓口 `EApplication`：`914934C2-5A91-11CF-8700-00AA0060263B`
-- スライドショー開始 2011、ページ送り 2013、スライドショー終了 2014
-- `IRibbonExtensibility`：`000C0396-0000-0000-C000-000000000046`、`GetCustomUI` は 1 番
-- `IDTExtensibility2`：`B65AD801-ABAF-11D0-BB8B-00A0C90F2744`（これは定義を読めておらず、記憶による。未確認）
+1. 利用者に本物の PowerPoint で試してもらい、`addin-error.txt` と気づいた点をもらって直す。
+2. 設計書にあって、まだ無い物：正解の設定、制限時間のタイマー、円グラフ、結果の保存と書き出し（CSV、Excel）、「受信機アプリを起動」ボタン、質問ごとの「手動で受付を始める」指定。
+3. 実機での投票の受け取り（`SunVoteDevice.StartVoting`）。
 
 ### 未確認のこと
 
+- 本物の PowerPoint での動作すべて。自動ビルドの環境には PowerPoint が無い。とくに：タブが出るか、スライドショーの出来事（開始 2011、ページ送り 2013、終了 2014、スライドの選び直し 2016）が届くか、スライドショー中に描いた図形がすぐ映るか、前のスライドに戻ったときにも出来事が届くか、発表者ツールと回答数の表示の重なり。
+- ダウンロードした zip から入れたアドインが、Windows の「インターネットから取得」の印で止められないか（写しを作り直して印を外す作りにはしてある）。
+- 利用者名に日本語や空白がある PC での、アドインの読み込み。
 - 実機の受信機との通信すべて（`SunVoteDevice.cs`、`VendorLibrary.cs`）。こちらに Windows と受信機が無いため、一度も動かしていない。
 - 実機での投票の受け取りは未実装（`SunVoteDevice.StartVoting` は「まだ作っていない」と返す）。通信部品の `Choices` などの機能を使う想定。
-- 自動ビルドの環境には PowerPoint が無いので、アドインは動かして確かめられない。利用者の PC で試してもらう必要がある。
 - 電波の強さの数字の目盛り、接続の種類の数字（USB を 1 としている）、キーパッドが送ってくる文字の形。
 
 ### 利用者に試してもらうこと
 
+- Windows 11 の PC で、README の「PowerPoint で投票を試す手順」。うまくいかないときは `%APPDATA%\keypoll\addin-error.txt` を送ってもらう。
 - Windows 11 の PC で、受信機を挿して「設定」→「旧ソフトのインストーラーから通信部品を取り込む」→「実機の受信機」→「全台をチェック」。そのあと「記録ファイルの場所を開く」で出たファイルを送ってもらう。
 - 本番で使っている PC では試さない。

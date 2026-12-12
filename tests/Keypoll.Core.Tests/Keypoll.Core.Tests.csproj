@@ -18,6 +18,14 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- アドイン（.NET Framework）のうち、PowerPoint に触らない計算だけを取り込んでテストする -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Keypoll.PowerPointAddIn\AddInIdentity.cs" Link="AddIn\AddInIdentity.cs" />
+    <Compile Include="..\..\src\Keypoll.PowerPointAddIn\QuestionSpec.cs" Link="AddIn\QuestionSpec.cs" />
+    <Compile Include="..\..\src\Keypoll.PowerPointAddIn\BarLayout.cs" Link="AddIn\BarLayout.cs" />
+    <Compile Include="..\..\src\Keypoll.PowerPointAddIn\Ribbon.cs" Link="AddIn\Ribbon.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\Keypoll.Core\Keypoll.Core.csproj" />
   </ItemGroup>

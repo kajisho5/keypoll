@@ -21,6 +21,13 @@ public partial class App : Application
             return;
         }
 
+        // アドインを入れる・外すだけを行って終わる（自動ビルドの中の確認で使う。ふだんは「設定」のボタンから行う）
+        if (e.Args.Contains("--install-addin") || e.Args.Contains("--remove-addin"))
+        {
+            Shutdown(RunAddInCommand(install: e.Args.Contains("--install-addin")));
+            return;
+        }
+
         var (settings, notice) = AppSettings.Load();
         var mainVm = new MainViewModel(settings, notice, Dispatcher);
         mainVm.LoadSavedRoster();
@@ -45,6 +52,21 @@ public partial class App : Application
         MessageBox.Show($"予期しない問題が起きたため終了します。\n\n{e.Exception.Message}\n\n詳しい記録：{path}", "keypoll", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
         Shutdown(1);
+    }
+
+    private static int RunAddInCommand(bool install)
+    {
+        try
+        {
+            if (install) AddInInstaller.Install();
+            else AddInInstaller.Uninstall();
+            return 0;
+        }
+        catch (Exception ex) when (AddInInstaller.IsExpected(ex))
+        {
+            Console.Error.WriteLine(AddInInstaller.Describe(ex));
+            return 1;
+        }
     }
 
     private static string? ArgValue(string[] args, string name)
@@ -75,7 +97,7 @@ public partial class App : Application
         MainWindow = window;
         window.ContentRendered += (_, _) =>
         {
-            if (scenario != "idle")
+            if (scenario != "idle" && scenario != "settings")
             {
                 vm.StartCheck();
                 if (scenario != "checking")
@@ -87,6 +109,7 @@ public partial class App : Application
                     return;
                 }
             }
+            if (scenario == "settings") vm.ToggleSettingsCommand.Execute(null);
             var soon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
             soon.Tick += (_, _) => { soon.Stop(); Capture(window, vm, path); };
             soon.Start();
