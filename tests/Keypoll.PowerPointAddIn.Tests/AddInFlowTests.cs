@@ -120,13 +120,35 @@ namespace Keypoll.PowerPointAddIn.Tests
             }
         }
 
+        /// <summary>受信機アプリが返事をしなくなったときに、中で何をしているか（スレッドごとの呼び出しの並び）を取る。</summary>
+        private string ReceiverStacks()
+        {
+            if (_receiver == null || _receiver.HasExited) return "";
+            try
+            {
+                var info = new ProcessStartInfo("dotnet-stack", "report -p " + _receiver.Id) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                using (var tool = Process.Start(info))
+                {
+                    var output = tool.StandardOutput.ReadToEnd() + tool.StandardError.ReadToEnd();
+                    tool.WaitForExit(30000);
+                    var lines = output.Split('\n').Where(l => l.Contains("Thread (") || l.Contains("Keypoll") || l.Contains("Monitor") || l.Contains("Dispatcher") || l.Contains("Wait"));
+                    var text = string.Join("\n", lines);
+                    return "\n" + (text.Length > 12000 ? text.Substring(0, 12000) : text.Length == 0 ? output : text);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                return "\n（dotnet-stack を動かせませんでした：" + ex.Message + "）";
+            }
+        }
+
         /// <summary>集計を取り続け、条件に合うまで待つ。</summary>
         private void PollUntil(Func<bool> done, string what)
         {
             var limit = Stopwatch.StartNew();
             while (!done())
             {
-                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "／" + Label(Ribbon.Status) + "／" + Label(Ribbon.CheckInfo) + "／受信機アプリ：" + (_receiver == null ? "起動していない" : _receiver.HasExited ? "終了（コード " + _receiver.ExitCode + "）" : "動いている") + "）");
+                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "／" + Label(Ribbon.Status) + "／" + Label(Ribbon.CheckInfo) + "／受信機アプリ：" + (_receiver == null ? "起動していない" : _receiver.HasExited ? "終了（コード " + _receiver.ExitCode + "）" : "動いている") + "）" + ReceiverStacks());
                 Thread.Sleep(100);
                 _addIn.PollNow();
             }
