@@ -125,6 +125,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         ApplySettingsCommand = new RelayCommand(_ => ApplySettings());
         SaveKitCommand = new RelayCommand(_ => SaveKit());
         DeleteKitCommand = new RelayCommand(_ => DeleteKit());
+        FindReceiverCommand = new RelayCommand(_ => FindReceiver(), () => _scan is null);
         InstallAddInCommand = new RelayCommand(_ => InstallAddIn());
         RemoveAddInCommand = new RelayCommand(_ => RemoveAddIn(), () => _addInState != AddInState.NotInstalled);
         _addInState = AddInInstaller.State();
@@ -148,6 +149,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand ApplySettingsCommand { get; }
     public ICommand SaveKitCommand { get; }
     public ICommand DeleteKitCommand { get; }
+    public ICommand FindReceiverCommand { get; }
     public ICommand InstallAddInCommand { get; }
     public ICommand RemoveAddInCommand { get; }
 
@@ -638,6 +640,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ErrorText = $"設定を保存できませんでした。（{ex.Message}）";
             return;
         }
+        EndScan();
         _device.Dispose();
         _settings = next;
         _connected = false;
@@ -670,6 +673,106 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         CountInput = kit.KeypadCount.ToString(CultureInfo.InvariantCulture);
         KitNameInput = kit.Name;
         KitNote = $"「{kit.Name}」の値を下の欄に入れました。「この設定にする」を押すと切り替わります。";
+    }
+
+    /// <summary>受信機を探して待つ長さ。通信部品が答えを返すまでの時間は実機で未確認のため、長めに取ってある。</summary>
+    private static readonly TimeSpan ScanWait = TimeSpan.FromSeconds(10);
+    private SunVoteDevice? _scan;
+    private DispatcherTimer? _scanTimer;
+    private readonly SortedDictionary<int, int> _scanStates = [];
+
+    /// <summary>
+    /// 機材の組の受信機にまとめて呼びかけ、答えた受信機の組の値を設定の欄に入れる。
+    /// 旧ソフトの「番号とアドレスをまとめて渡して、答えた受信機を使う」つなぎ方と同じ呼び方。
+    /// </summary>
+    private void FindReceiver()
+    {
+        if (_scan is not null) return;
+        if (_board.IsChecking)
+        {
+            KitNote = "チェック中は探せません。先にチェックを終えてください。";
+            return;
+        }
+        if (_pollHost.IsAccepting)
+        {
+            KitNote = "投票の受付中は探せません。締め切ってから、もう一度押してください。";
+            return;
+        }
+        var (plan, problem) = ReceiverScan.Plan(_settings.Kits);
+        if (plan is null)
+        {
+            KitNote = problem!;
+            return;
+        }
+        // 受信機との接続は1つだけにする。実機につないでいるときは、先に閉じる（次に「接続」や「全台をチェック」を押すと、つなぎ直す）
+        if (!_settings.Practice)
+        {
+            _device.Dispose();
+            _connected = false;
+            _connectionDetail = "";
+            RaiseStatus();
+        }
+        var scan = SunVoteDevice.ForScan(plan, _log, _settings.VendorFolder, action => _dispatcher.Invoke(action));
+        scan.BaseStateChanged += (id, state) => _dispatcher.BeginInvoke(() => OnScanState(scan, plan, id, state));
+        _scan = scan;
+        _scanStates.Clear();
+        try
+        {
+            scan.Connect();
+        }
+        catch (DeviceException ex)
+        {
+            EndScan();
+            KitNote = ex.Message;
+            return;
+        }
+        _scanTimer = new DispatcherTimer(ScanWait, DispatcherPriority.Normal, (_, _) => OnScanTimeout(scan, plan), _dispatcher);
+        _scanTimer.Start();
+        KitNote = $"受信機を探しています（{string.Join("、", plan.Asked.Select(k => $"{k.BaseId}番 {k.Address}"))}）。最長 {ScanWait.TotalSeconds:0} 秒かかります。";
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void OnScanState(SunVoteDevice scan, ScanPlan plan, int baseId, int state)
+    {
+        if (!ReferenceEquals(scan, _scan)) return; // もう終えた探し物の、遅れて届いた知らせ
+        _scanStates[baseId] = state;
+        if (state != 1) return;
+        EndScan();
+        var matches = ReceiverScan.Matches(_settings.Kits, baseId);
+        if (matches.Count == 1)
+        {
+            PickKit(matches[0]);
+            KitNote = $"「{matches[0].Name}」の受信機（{baseId}番）が答えました。値を下の欄に入れました。「この設定にする」を押すと切り替わります。";
+        }
+        else if (matches.Count > 1)
+        {
+            KitNote = $"受信機 {baseId}番が答えました。この番号の組が {matches.Count} つあります（{string.Join("、", matches.Select(k => $"「{k.Name}」"))}）。使う組のボタンを押してください。";
+        }
+        else
+        {
+            KitNote = $"受信機 {baseId}番が答えましたが、この番号の組がありません。受信機の番号の欄に {baseId} を入れて試してください。";
+        }
+    }
+
+    private void OnScanTimeout(SunVoteDevice scan, ScanPlan plan)
+    {
+        if (!ReferenceEquals(scan, _scan)) return;
+        var heard = _scanStates.Count == 0
+            ? "受信機からの知らせは1つも届きませんでした。"
+            : "届いた知らせ：" + string.Join("、", _scanStates.Select(p => $"{p.Key}番＝{ReceiverScan.StateText(p.Value)}")) + "。";
+        var leftOut = plan.LeftOut.Count == 0 ? "" : $"一度に探せるのは {ReceiverScan.MaxTargets} 台までのため、{string.Join("、", plan.LeftOut.Select(k => $"「{k.Name}」"))} は探していません。";
+        EndScan();
+        KitNote = $"どの組の受信機も答えませんでした。{heard}{leftOut}LAN ケーブル、受信機の電源、PC の LAN のアドレス（受信機と同じ並びの固定のアドレス）を確かめてください。";
+    }
+
+    private void EndScan()
+    {
+        _scanTimer?.Stop();
+        _scanTimer = null;
+        var scan = _scan;
+        _scan = null;
+        scan?.Dispose();
+        CommandManager.InvalidateRequerySuggested();
     }
 
     /// <summary>今の欄の値を、名前を付けて組として覚える（同じ名前があれば入れ替える）。</summary>
@@ -829,6 +932,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _timer.Stop();
         _linkServer.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         _lanServer?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+        EndScan();
         _device.Dispose();
     }
 }

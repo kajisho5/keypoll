@@ -19,6 +19,10 @@ public sealed class SunVoteDevice : IKeypadDevice
     private static readonly Guid IidHardwareMonitorEvents = new("DED4F2D7-C8C2-43AB-91AC-7264DE5058AE");
     private const int DispIdBaseOnLine = 201;
     private const int DispIdKeyStatus = 201;
+    // 機器チェック。旧ソフトの「キーパッドのテスト」の画面と、メーカーのサンプルが使っている部品
+    private static readonly Guid ClsidHardwareTest = new("DFA5D5F4-BAC5-4813-A7FD-43C735144FD6");
+    private static readonly Guid IidHardwareTestEvents = new("4FE585DA-5B18-491C-9356-181AD8E142C7");
+    private const int DispIdKeyMonitorStatus = 202;
     // 投票の受け取り。選ぶ質問は Choices、数字入力は Number、出席確認は SignIn
     private static readonly Guid ClsidChoices = new("9756316C-F70F-4CED-9351-E423EA443F65");
     private static readonly Guid IidChoicesEvents = new("85A6FBF6-B7A9-4729-9370-9B0076F1CAE2");
@@ -36,6 +40,11 @@ public sealed class SunVoteDevice : IKeypadDevice
     private readonly int _baseId;
     private readonly int _mode;
     private readonly string _address;
+    private readonly string _openIds;
+    private readonly CheckVoteSwitch _switch = new();
+    private object? _test;
+    private bool _testUnusable;
+    private bool _checkByMonitor;
     private readonly CommLog _log;
     private readonly string? _vendorFolder;
     private readonly BaseOnLineHandler _onBase;
@@ -63,11 +72,31 @@ public sealed class SunVoteDevice : IKeypadDevice
         _baseId = baseId;
         _mode = mode;
         _address = address;
+        _openIds = baseId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _log = log;
         _vendorFolder = vendorFolder;
         _onBase = OnBaseOnLine;
         _onKey = OnKeyStatus;
     }
+
+    /// <summary>
+    /// つながっている受信機を探すための物。番号とアドレスをまとめて渡し、答えた受信機を <see cref="BaseStateChanged"/> で知らせる。
+    /// 機器チェックと投票には使わない。
+    /// </summary>
+    public static SunVoteDevice ForScan(ScanPlan plan, CommLog log, string? vendorFolder, Action<Action>? onOwnerThread = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return new SunVoteDevice(plan, log, vendorFolder, onOwnerThread);
+    }
+
+    private SunVoteDevice(ScanPlan plan, CommLog log, string? vendorFolder, Action<Action>? onOwnerThread)
+        : this(plan.Asked[0].BaseId, log, vendorFolder, ReceiverConnection.Network, plan.Addresses, onOwnerThread)
+    {
+        _openIds = plan.BaseIds;
+    }
+
+    /// <summary>受信機が状態を知らせてきた。引数は（受信機の番号、状態の数字）。</summary>
+    public event Action<int, int>? BaseStateChanged;
 
     public string DisplayName => IsNetwork ? $"受信機 {_baseId}番（LAN {_address}）" : $"受信機 {_baseId}番";
     private bool IsNetwork => _mode == ReceiverConnection.Network;
@@ -79,14 +108,20 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     public void StartVoting(Question question) => _onOwnerThread(() => StartVotingCore(question));
 
-    public void StopVoting() => _onOwnerThread(StopVotingCore);
+    public void StopVoting() => _onOwnerThread(() => StopVotingCore());
 
     private void StartVotingCore(Question question)
     {
         if (_connection is null) throw new DeviceException("受信機につながっていません。先に「接続」を押してください。");
-        StopVotingCore();
+        StopVotingCore(resumeCheck: false);
         try
         {
+            // メーカーのサンプルは、投票を始める前に機器チェックを止めている。同じ順にする
+            if (_switch.VoteStarting())
+            {
+                _log.Write("投票を始めるので、機器チェックを止める（投票が終わったら再開する）");
+                StopCheckOnDevice();
+            }
             object voting;
             Guid events;
             Delegate handler;
@@ -151,7 +186,34 @@ public sealed class SunVoteDevice : IKeypadDevice
         }
     }
 
-    private void StopVotingCore()
+    private void StopVotingCore(bool resumeCheck = true)
+    {
+        try
+        {
+            StopVoteOnDevice();
+        }
+        finally
+        {
+            if (resumeCheck && _switch.VoteStopped()) ResumeCheck();
+        }
+    }
+
+    private void ResumeCheck()
+    {
+        try
+        {
+            StartCheckOnDevice();
+            _switch.CheckStarted();
+            _log.Write("投票が終わったので、機器チェックを再開した");
+        }
+        catch (DeviceException ex)
+        {
+            _log.Write($"機器チェックを再開できなかった {ex.Message}");
+            throw new DeviceException($"投票のあと、機器チェックを再開できませんでした。「全台をチェック」を押し直してください。（{ex.Message}）", ex);
+        }
+    }
+
+    private void StopVoteOnDevice()
     {
         if (_voting is null) return;
         var voting = _voting;
@@ -197,18 +259,14 @@ public sealed class SunVoteDevice : IKeypadDevice
         try
         {
             // 部品の定義では Open(Mode, BaseIDs)。受信機のアドレスは、別にある BaseIP という設定に入れる
-            var target = _baseId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) {(IsNetwork ? $"BaseIP={_address} " : "")}通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
+            var target = _openIds;
+            _log.Write($"接続を開始 受信機番号={_openIds} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) {(IsNetwork ? $"BaseIP={_address} " : "")}通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
             var connection = Create(ClsidBaseConnection);
             ComEventsHelper.Combine(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
-            var monitor = Create(ClsidHardwareMonitor);
-            SetProperty(monitor, "BaseConnection", connection);
-            ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
             SetProperty(connection, "ProtocolType", 0); // 旧ソフトと同じ値
             if (IsNetwork) SetProperty(connection, "BaseIP", _address);
             Invoke(connection, "Open", _mode, target);
             _connection = connection;
-            _monitor = monitor;
             _log.Write("Open を呼び出し済み。受信機からの知らせ（BaseOnLine）を待つ");
         }
         catch (COMException ex) when ((uint)ex.HResult == 0x80040154)
@@ -233,31 +291,108 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     public void StartMonitoring()
     {
-        if (_monitor is null) throw new DeviceException("受信機につながっていません。");
-        SetProperty(_monitor, "Enabled", true);
-        _log.Write("状態の受け取りを開始（HardwareMonitor.Enabled = true）");
+        if (_connection is null) throw new DeviceException("受信機につながっていません。");
+        if (_switch.CannotStartCheck is { } reason) throw new DeviceException(reason);
+        StartCheckOnDevice();
+        _switch.CheckStarted();
     }
 
     public void StopMonitoring()
     {
-        if (_monitor is null) return;
-        SetProperty(_monitor, "Enabled", false);
-        _log.Write("状態の受け取りを停止（HardwareMonitor.Enabled = false）");
+        var running = _switch.CheckRunning;
+        _switch.CheckStopped();
+        if (running) StopCheckOnDevice();
     }
+
+    /// <summary>
+    /// 受信機に機器チェックを始めさせる。旧ソフトとメーカーのサンプルと同じ HardwareTest を使う。
+    /// それで始められなかったときだけ、HardwareMonitor で試す（どちらを使ったかは記録に残す）。
+    /// </summary>
+    private void StartCheckOnDevice()
+    {
+        var connection = _connection ?? throw new DeviceException("受信機につながっていません。");
+        try
+        {
+            if (!_testUnusable)
+            {
+                try
+                {
+                    if (_test is null)
+                    {
+                        var test = Create(ClsidHardwareTest);
+                        SetProperty(test, "BaseConnection", connection);
+                        ComEventsHelper.Combine(test, IidHardwareTestEvents, DispIdKeyMonitorStatus, _onKey);
+                        _test = test;
+                    }
+                    // 値はメーカーのサンプルと同じ
+                    SetProperty(_test, "Mode", 0);
+                    SetProperty(_test, "FirstCommitTime", 0);
+                    SetProperty(_test, "IntervalCommitTime", 0);
+                    SetProperty(_test, "StartMode", 1);
+                    var answer = Call(_test, "Start");
+                    _checkByMonitor = false;
+                    _log.Write($"機器チェックを開始（HardwareTest.Start の返事={answer}）");
+                    return;
+                }
+                catch (Exception ex) when (IsVendorFailure(ex))
+                {
+                    var inner = Unwrap(ex);
+                    _testUnusable = true;
+                    _log.Write($"HardwareTest で機器チェックを始められなかった {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}。HardwareMonitor で試す");
+                }
+            }
+            if (_monitor is null)
+            {
+                var monitor = Create(ClsidHardwareMonitor);
+                SetProperty(monitor, "BaseConnection", connection);
+                ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+                _monitor = monitor;
+            }
+            SetProperty(_monitor, "Enabled", true);
+            _checkByMonitor = true;
+            _log.Write("機器チェックを開始（HardwareMonitor.Enabled = true）");
+        }
+        catch (Exception ex) when (IsVendorFailure(ex))
+        {
+            var inner = Unwrap(ex);
+            _log.Write($"機器チェックを始められなかった {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
+            throw new DeviceException($"受信機で機器チェックを始められませんでした。記録ファイルを開発の担当に送ってください。（{inner.Message}）", inner);
+        }
+    }
+
+    private void StopCheckOnDevice()
+    {
+        try
+        {
+            if (_checkByMonitor)
+            {
+                if (_monitor is null) return;
+                SetProperty(_monitor, "Enabled", false);
+                _log.Write("機器チェックを停止（HardwareMonitor.Enabled = false）");
+            }
+            else
+            {
+                if (_test is null) return;
+                var answer = Call(_test, "Stop");
+                _log.Write($"機器チェックを停止（HardwareTest.Stop の返事={answer}）");
+            }
+        }
+        catch (Exception ex) when (IsVendorFailure(ex))
+        {
+            var inner = Unwrap(ex);
+            _log.Write($"機器チェックを止められなかった {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
+            throw new DeviceException($"受信機で機器チェックを止められませんでした。（{inner.Message}）", inner);
+        }
+    }
+
+    private static Exception Unwrap(Exception ex) => ex is TargetInvocationException { InnerException: { } i } ? i : ex;
 
     private void OnBaseOnLine(int baseId, int baseState)
     {
         _log.Write($"BaseOnLine 受信機番号={baseId} 状態={baseState}");
         // 旧ソフトの読み方：1 がつながった、0 が切れた、-1 がつなぎ方の間違い、-2 が受信機の間違い、-3 が差し込み口の間違い
-        var reason = baseState switch
-        {
-            1 => "つながりました",
-            0 => "切れています",
-            -1 => "つなぎ方（USB か LAN か）が合っていません",
-            -2 => "受信機が見つかりません。受信機の番号とアドレスを確かめてください",
-            -3 => "PC の差し込み口を開けません",
-            _ => $"状態 {baseState}",
-        };
+        var reason = ReceiverScan.StateText(baseState) + (baseState == -2 ? "。受信機の番号とアドレスを確かめてください" : "");
+        BaseStateChanged?.Invoke(baseId, baseState);
         ConnectionChanged?.Invoke(baseState == 1, $"受信機 {baseId}番（{reason}）");
     }
 
@@ -285,28 +420,61 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     public void Dispose()
     {
+        // 後片付けは、途中で失敗しても最後まで続ける。失敗は記録に残す
+        Cleanup("投票の停止", () => StopVotingCore(resumeCheck: false));
+        Cleanup("機器チェックの停止", () =>
+        {
+            var running = _switch.CheckRunning;
+            _switch.CheckStopped();
+            if (running) StopCheckOnDevice();
+        });
+        if (_test is { } test)
+        {
+            _test = null;
+            Cleanup("HardwareTest の片付け", () =>
+            {
+                ComEventsHelper.Remove(test, IidHardwareTestEvents, DispIdKeyMonitorStatus, _onKey);
+                Marshal.FinalReleaseComObject(test);
+            });
+        }
+        if (_monitor is { } monitor)
+        {
+            _monitor = null;
+            Cleanup("HardwareMonitor の片付け", () =>
+            {
+                ComEventsHelper.Remove(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+                Marshal.FinalReleaseComObject(monitor);
+            });
+        }
+        _testUnusable = false;
+        _checkByMonitor = false;
+        if (_connection is { } connection)
+        {
+            _connection = null;
+            Cleanup("接続を閉じる", () =>
+            {
+                ComEventsHelper.Remove(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
+                Invoke(connection, "Close");
+                Marshal.FinalReleaseComObject(connection);
+            });
+            _log.Write("接続を閉じた");
+        }
+    }
+
+    private void Cleanup(string what, Action action)
+    {
         try
         {
-            StopVotingCore();
+            action();
         }
-        catch (DeviceException)
+        catch (DeviceException ex)
         {
-            // 記録には残してある。後片付けは続ける
+            _log.Write($"後片付け（{what}）に失敗 {ex.Message}");
         }
-        if (_monitor is not null)
+        catch (Exception ex) when (IsVendorFailure(ex))
         {
-            ComEventsHelper.Remove(_monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
-            SetProperty(_monitor, "Enabled", false);
-            Marshal.FinalReleaseComObject(_monitor);
-            _monitor = null;
-        }
-        if (_connection is not null)
-        {
-            ComEventsHelper.Remove(_connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
-            Invoke(_connection, "Close");
-            Marshal.FinalReleaseComObject(_connection);
-            _connection = null;
-            _log.Write("接続を閉じた");
+            var inner = Unwrap(ex);
+            _log.Write($"後片付け（{what}）に失敗 {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
         }
     }
 }

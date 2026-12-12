@@ -199,6 +199,9 @@
                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,0,0,1" Margin="0,0,0,12" Padding="0,0,0,10">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Caption}" Text="機材の組（押すと、受信機とキーパッドの値が下の欄に入ります）" Margin="0,0,0,4" />
+                        <Button Style="{StaticResource Key}" Content="つながっている受信機を探す" Command="{Binding FindReceiverCommand}"
+                                HorizontalAlignment="Left" Margin="0,0,0,6"
+                                ToolTip="機材の組の受信機にまとめて呼びかけて、答えた組の値を下の欄に入れます" />
                         <ItemsControl ItemsSource="{Binding Kits}" Focusable="False">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
