@@ -907,8 +907,9 @@ namespace Keypoll.PowerPointAddIn
                     _poll = null;
                     ApplyReply(reply, generation);
                     FollowWith(reply);
-                    if (reply.Ok) _launchUntil = DateTime.MinValue;
-                    else if (Launching) SetStatus("受信機アプリを起動しています…");
+                    // 起動してすぐは、返事はあっても機器にはまだつながっていない。つながるまで（か期限まで）確かめ続ける
+                    if (reply.Ok && reply.DeviceConnected) _launchUntil = DateTime.MinValue;
+                    else if (!reply.Ok && Launching) SetStatus("受信機アプリを起動しています…");
                 }
                 if (_activeId != null || _followId != null || Launching) BeginPoll();
                 else StopTimerIfIdle();
