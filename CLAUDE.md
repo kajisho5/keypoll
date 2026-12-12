@@ -32,6 +32,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - 画面の撮影は `keypoll.exe --screenshot 画像.png --scenario alert --count 1000` の形。場面は `alert` `normal` `checking` `idle` `settings`。
 - `tests/Keypoll.PowerPointAddIn.Tests` は .NET Framework なので、Linux ではビルドだけ。実行は自動ビルド（Windows）で行う。PowerPoint の代わりの入れ物（`FakePowerPoint.cs`）と、本物の `keypoll.exe`（練習モード）につないで動かす。
 - 自動ビルドは `keypoll.exe --install-addin` と `--remove-addin` で、アドインの登録も確かめている（64ビットと32ビットの両方から呼び出す）。
+- アドインの登録は利用者ごと（HKCU）。Windows は、管理者の権限で動くソフトには利用者ごとの登録を使わせない（呼び出すと 0x80070002 になる）。自動ビルドは管理者の権限で動くので、呼び出しの確認だけは、管理者ではない利用者を作ってその利用者で行っている。「管理者として実行」した PowerPoint にはアドインは出ない。
 
 ## 作り
 
