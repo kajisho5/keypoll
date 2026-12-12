@@ -290,6 +290,7 @@ namespace Keypoll.PowerPointAddIn
             {
                 case Ribbon.Status: return _status;
                 case Ribbon.Detail: return _detail;
+                case Ribbon.CheckInfo: return _checkInfo;
                 case Ribbon.SlideInfo: return _slideInfo;
                 default: return "";
             }
@@ -447,6 +448,7 @@ namespace Keypoll.PowerPointAddIn
                 {
                     case Ribbon.Refresh: ApplyReply(LinkPipe.Send(QuestionSpec.StatusJson), _generation); break;
                     case Ribbon.Launch: LaunchReceiver(); break;
+                    case Ribbon.Check: StartDeviceCheck(); break;
                     case Ribbon.MakeQuestion: MakeQuestion(); break;
                     case Ribbon.ClearQuestion: ClearQuestion(); break;
                     case Ribbon.AddResult: AddResultSlide(); break;
@@ -883,6 +885,33 @@ namespace Keypoll.PowerPointAddIn
 
         // ---- 受信機アプリを起動 ----
 
+        /// <summary>タブに出す、機器チェックのまとめ。</summary>
+        private string _checkInfo = "";
+        /// <summary>「全台をチェック」を押してから、チェックが終わるまで状態を確かめ続ける。</summary>
+        private bool _checkWatch;
+
+        private void SetCheckInfo(string text)
+        {
+            if (_checkInfo == text) return;
+            _checkInfo = text;
+            Invalidate(Ribbon.CheckInfo);
+        }
+
+        /// <summary>受信機アプリの「全台をチェック」を、ここから始める。</summary>
+        private void StartDeviceCheck()
+        {
+            if (WatchOnly) throw new UserProblem("この PC はバックアップ（見るだけ）です。機器チェックは、メイン PC か受信機アプリの画面から始めてください。");
+            if (_activeId != null) throw new UserProblem("投票の受付中は、機器チェックを始められません。締め切ってから、もう一度押してください。");
+            var reply = LinkPipe.Send(QuestionSpec.CheckJson);
+            if (!reply.Ok) throw new UserProblem(reply.Error.Length > 0 ? reply.Error : "受信機アプリから返事がありません。");
+            ApplyReply(reply, _generation);
+            _checkWatch = true;
+            // 押す前に頼んであった状態の返事は、チェックが始まる前の物。それを進み具合として読むと、ここで見続けるのをやめてしまうので捨てる
+            _poll = null;
+            BeginPoll();
+            if (_timer != null) _timer.Start();
+        }
+
         private void LaunchReceiver()
         {
             if (LinkPipe.Settings.UseServer)
@@ -1039,10 +1068,11 @@ namespace Keypoll.PowerPointAddIn
                     ApplyReply(reply, generation);
                     FollowWith(reply);
                     // 起動してすぐは、返事はあっても機器にはまだつながっていない。つながるまで（か期限まで）確かめ続ける
+                    if (!reply.Ok || !reply.Checking) _checkWatch = false; // チェックが終わったら、確かめ続けるのをやめる
                     if (reply.Ok && reply.DeviceConnected) _launchUntil = DateTime.MinValue;
                     else if (!reply.Ok && Launching) SetStatus("受信機アプリを起動しています…");
                 }
-                if (_activeId != null || _followId != null || Launching) BeginPoll();
+                if (_activeId != null || _followId != null || Launching || _checkWatch) BeginPoll();
                 else StopTimerIfIdle();
             }
             finally
@@ -1061,13 +1091,16 @@ namespace Keypoll.PowerPointAddIn
 
         private void StopTimerIfIdle()
         {
-            if (_timer != null && _activeId == null && _followId == null && _poll == null && !Launching) _timer.Stop();
+            if (_timer != null && _activeId == null && _followId == null && _poll == null && !Launching && !_checkWatch) _timer.Stop();
         }
 
         /// <summary>受信機アプリの返事を、リボンと発表者画面の数字に映す。</summary>
         private void ApplyReply(LinkReply reply, int generation)
         {
             var where = LinkPipe.Settings.UseServer ? "サーバー PC の受信機" : "受信機";
+            SetCheckInfo(reply.Ok
+                ? QuestionSpec.CheckLine(reply.HasCheck, reply.Checking, reply.CheckDone, reply.CheckTotal, reply.CheckResponded, reply.CheckStop, reply.CheckWarn)
+                : "");
             if (!reply.Ok)
             {
                 SetStatus(reply.Error.Length > 0 ? reply.Error : "受信機アプリから返事がありません。");

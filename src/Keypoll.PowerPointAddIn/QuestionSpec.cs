@@ -180,6 +180,19 @@ namespace Keypoll.PowerPointAddIn
 
         public const string StatusJson = "{\"type\":\"status\"}";
         public const string CloseJson = "{\"type\":\"close\"}";
+        /// <summary>受信機アプリに「全台をチェック」を始めさせる。</summary>
+        public const string CheckJson = "{\"type\":\"check\"}";
+
+        /// <summary>タブに出す、機器チェックのまとめの1行。</summary>
+        public static string CheckLine(bool known, bool checking, bool done, int total, int responded, int stop, int warn)
+        {
+            if (!known) return "";
+            var counts = responded.ToString(CultureInfo.InvariantCulture) + " / " + total.ToString(CultureInfo.InvariantCulture) + " 台";
+            var issues = "　使えない " + stop.ToString(CultureInfo.InvariantCulture) + "　注意 " + warn.ToString(CultureInfo.InvariantCulture);
+            if (checking) return "機器チェック中：応答 " + counts + issues;
+            if (!done) return "機器チェック：まだしていません";
+            return "機器チェック済み：応答 " + counts + issues;
+        }
         public const string TallyJson = "{\"type\":\"tally\"}";
 
         /// <summary>質問を名指しした「締切」。今は別の質問を受け付けているなら、何も閉じずにその質問の集計だけが返る。</summary>

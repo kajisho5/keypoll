@@ -268,6 +268,29 @@ public class PollHostAndLinkTests
     }
 
     [Fact]
+    public async Task 頼みごとの処理が失敗しても_理由を返して記録し_窓口は開いたまま()
+    {
+        var pipeName = $"keypoll-test-{Guid.NewGuid():N}";
+        var problems = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var fail = true;
+        await using var server = new LinkServer(
+            _ => fail ? throw new InvalidOperationException("中で失敗") : new LinkResponse { Ok = true }, pipeName, problems.Enqueue);
+        server.Start();
+
+        await using (var first = await LinkClient.ConnectAsync(pipeName, 5000))
+        {
+            var reply = await first.SendAsync(new LinkRequest { Type = "status" });
+            Assert.False(reply.Ok);
+            Assert.Contains("中で失敗", reply.Error);
+        }
+        Assert.Contains("中で失敗", Assert.Single(problems));
+
+        fail = false;
+        await using var second = await LinkClient.ConnectAsync(pipeName, 5000);
+        Assert.True((await second.SendAsync(new LinkRequest { Type = "status" })).Ok);
+    }
+
+    [Fact]
     public async Task 受信機アプリが起動していなければ時間切れになる()
     {
         await Assert.ThrowsAsync<TimeoutException>(() => LinkClient.ConnectAsync($"keypoll-none-{Guid.NewGuid():N}", 300));
