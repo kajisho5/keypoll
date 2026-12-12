@@ -47,6 +47,14 @@ public sealed class SunVoteDevice : IKeypadDevice
     public int? DefaultRfWarnBelow => null;
     public event Action<KeypadReading>? ReadingReceived;
     public event Action<bool, string>? ConnectionChanged;
+#pragma warning disable CS0067 // 実機の投票の受け取りを作るまで使わない
+    public event Action<KeyPress>? KeyPressed;
+#pragma warning restore CS0067
+
+    public void StartVoting(Question question) =>
+        throw new DeviceException("実機での投票の受け取りは、まだ作っていません。受信機アプリの「設定」で練習モードにして試してください。");
+
+    public void StopVoting() { }
 
     public void Connect()
     {

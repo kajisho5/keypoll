@@ -168,6 +168,31 @@ public class PollHostAndLinkTests
     }
 
     [Fact]
+    public void 機器が投票を受け取れないときは始めずに理由を返す()
+    {
+        var host = new PollHost(() => 10, () => true, startVoting: _ => throw new DeviceException("まだ作っていません"));
+        var r = host.Handle(new LinkRequest { Type = "start", Question = Single });
+        Assert.False(r.Ok);
+        Assert.Equal("まだ作っていません", r.Error);
+        Assert.Empty(host.History());
+    }
+
+    [Fact]
+    public void 練習用の機器の投票が集計に入る()
+    {
+        using var device = new SimulatedDevice(40, SimulatedDevice.SampleIssues);
+        var host = new PollHost(() => 40, () => true, startVoting: device.StartVoting, stopVoting: device.StopVoting);
+        device.KeyPressed += p => host.Submit(p);
+        var q = new Question { Id = "m", Kind = QuestionKind.SingleChoice, ChoiceCount = 4 };
+        Assert.True(host.Handle(new LinkRequest { Type = "start", Question = q }).Ok);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (host.Handle(new LinkRequest { Type = "tally" }).Tally!.Responded < 39 && DateTime.UtcNow < deadline) Thread.Sleep(100);
+        var tally = host.Handle(new LinkRequest { Type = "close" }).Tally!;
+        Assert.Equal(39, tally.Responded); // 40台のうち、応答しない設定の12番だけが抜ける
+        Assert.Equal(39, tally.ChoiceCounts.Sum());
+    }
+
+    [Fact]
     public void やり直しは前の回を消さずに次の回として残す()
     {
         var host = new PollHost(() => 10, () => true);
