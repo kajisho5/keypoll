@@ -81,8 +81,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private DateTime? _lastCheck;
     private string _errorText = "";
     private bool _settingsOpen;
-    private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "";
-    private bool _practiceInput;
+    private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "", _addressInput = "", _reportText = "";
+    private bool _practiceInput, _networkInput;
     private Roster _roster = Roster.Empty;
     private readonly PollHost _pollHost;
     private readonly LinkServer _linkServer;
@@ -169,6 +169,37 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string StopInput { get => _stopInput; set { _stopInput = value; Raise(); } }
     public bool PracticeInput { get => _practiceInput; set { _practiceInput = value; Raise(); Raise(nameof(RealInput)); } }
     public bool RealInput { get => !_practiceInput; set => PracticeInput = !value; }
+    public bool NetworkInput { get => _networkInput; set { _networkInput = value; Raise(); Raise(nameof(UsbInput)); } }
+    public bool UsbInput { get => !_networkInput; set => NetworkInput = !value; }
+    public string AddressInput { get => _addressInput; set { _addressInput = value; Raise(); } }
+    /// <summary>調べ書きを書き出した結果の知らせ。</summary>
+    public string ReportText { get => _reportText; private set { _reportText = value; Raise(); Raise(nameof(HasReportText)); } }
+    public bool HasReportText => _reportText.Length > 0;
+
+    /// <summary>通信部品の機能の定義と、旧ソフトの設定ファイルの中身を書き出す。書き出したファイルの場所を返す。失敗したら null。</summary>
+    public string? WriteVendorReport()
+    {
+        if (_settings.VendorFolder is not { } folder)
+        {
+            ErrorText = "先に「旧ソフトのインストーラーから通信部品を取り込む」を行ってください。";
+            return null;
+        }
+        try
+        {
+            var path = VendorReport.DefaultPath();
+            // 設定ファイルは通信部品とは別のフォルダにあるため、取り出した場所の全体を調べる
+            var root = folder.StartsWith(VendorLibrary.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? VendorLibrary.DefaultFolder : folder;
+            VendorReport.Write(root, VendorLibrary.FindDll(folder), path);
+            ErrorText = "";
+            ReportText = $"調べ書きを書き出しました：{path}";
+            return path;
+        }
+        catch (Exception ex) when (VendorReport.IsExpected(ex))
+        {
+            ErrorText = $"調べ書きを書き出せませんでした。（{ex.Message}）";
+            return null;
+        }
+    }
 
     public string VendorText => _settings.VendorFolder is { } f
         ? $"通信部品：取り込み済み（{f}）"
@@ -315,7 +346,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         IKeypadDevice device = s.Practice
             ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
-            : new SunVoteDevice(s.BaseId, _log, s.VendorFolder);
+            : new SunVoteDevice(s.BaseId, _log, s.VendorFolder, s.ConnectionMode, s.NetworkAddress);
         device.ReadingReceived += _queue.Enqueue;
         device.KeyPressed += press => _pollHost.Submit(press);
         device.ConnectionChanged += (ok, detail) => _dispatcher.BeginInvoke(() => OnConnectionChanged(ok, detail));
@@ -441,6 +472,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WarnInput = _settings.BatteryWarnVolts.ToString("0.0#", CultureInfo.InvariantCulture);
             StopInput = _settings.BatteryStopVolts.ToString("0.0#", CultureInfo.InvariantCulture);
             PracticeInput = _settings.Practice;
+            NetworkInput = _settings.ConnectionMode == ReceiverConnection.Network;
+            AddressInput = _settings.NetworkAddress;
         }
         SettingsOpen = !SettingsOpen;
     }
@@ -460,7 +493,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ErrorText = "設定は半角の数字で入れてください。";
             return;
         }
-        var next = _settings with { KeypadCount = count, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput };
+        var next = _settings with { KeypadCount = count, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput,
+            ConnectionMode = NetworkInput ? ReceiverConnection.Network : ReceiverConnection.Usb, NetworkAddress = AddressInput.Trim() };
         if (next.Validate() is { } problem)
         {
             ErrorText = problem;

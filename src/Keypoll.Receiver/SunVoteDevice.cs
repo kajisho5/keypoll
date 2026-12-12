@@ -18,13 +18,13 @@ public sealed class SunVoteDevice : IKeypadDevice
     private static readonly Guid IidHardwareMonitorEvents = new("DED4F2D7-C8C2-43AB-91AC-7264DE5058AE");
     private const int DispIdBaseOnLine = 201;
     private const int DispIdKeyStatus = 201;
-    /// <summary>接続の種類。旧ソフトの設定ファイルでは 0=シリアル、1=USB、2=ネットワーク。</summary>
-    private const int ModeUsb = 1;
 
     private delegate void BaseOnLineHandler(int baseId, int baseState);
     private delegate void KeyStatusHandler(string baseTag, int keyId, int inputStatus, int chargeStatus, double batteryVoltage, int rfIntensity);
 
     private readonly int _baseId;
+    private readonly int _mode;
+    private readonly string _address;
     private readonly CommLog _log;
     private readonly string? _vendorFolder;
     private readonly BaseOnLineHandler _onBase;
@@ -33,16 +33,21 @@ public sealed class SunVoteDevice : IKeypadDevice
     private object? _monitor;
 
     /// <param name="vendorFolder">通信部品（SunVote.dll）があるフォルダ。null なら PC に登録済みの部品を使う。</param>
-    public SunVoteDevice(int baseId, CommLog log, string? vendorFolder = null)
+    /// <param name="mode">つなぎ方。旧ソフトの設定ファイルでは 0=シリアル、1=USB、2=ネットワーク。</param>
+    /// <param name="address">LAN でつなぐときの受信機のアドレス。</param>
+    public SunVoteDevice(int baseId, CommLog log, string? vendorFolder = null, int mode = ReceiverConnection.Usb, string address = "")
     {
         _baseId = baseId;
+        _mode = mode;
+        _address = address;
         _log = log;
         _vendorFolder = vendorFolder;
         _onBase = OnBaseOnLine;
         _onKey = OnKeyStatus;
     }
 
-    public string DisplayName => $"受信機 {_baseId}番";
+    public string DisplayName => IsNetwork ? $"受信機 {_baseId}番（LAN {_address}）" : $"受信機 {_baseId}番";
+    private bool IsNetwork => _mode == ReceiverConnection.Network;
     // 電波の値の尺度が実機で未確認のため、電波では判定しない
     public int? DefaultRfWarnBelow => null;
     public event Action<KeypadReading>? ReadingReceived;
@@ -61,13 +66,15 @@ public sealed class SunVoteDevice : IKeypadDevice
         if (_connection is not null) return;
         try
         {
-            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類=USB({ModeUsb}) 通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
+            // Open の2つ目に渡す値：USB では受信機の番号。LAN では受信機のアドレスを渡してみる（通信部品が受け付ける書き方は未確認）
+            var target = IsNetwork ? _address : _baseId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) Open に渡す値={target} 通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
             var connection = Create(ClsidBaseConnection);
             ComEventsHelper.Combine(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
             var monitor = Create(ClsidHardwareMonitor);
             SetProperty(monitor, "BaseConnection", connection);
             ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
-            Invoke(connection, "Open", ModeUsb, _baseId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Invoke(connection, "Open", _mode, target);
             _connection = connection;
             _monitor = monitor;
             _log.Write("Open を呼び出し済み。受信機からの知らせ（BaseOnLine）を待つ");
@@ -87,7 +94,9 @@ public sealed class SunVoteDevice : IKeypadDevice
         {
             var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
             _log.Write($"接続に失敗 {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
-            throw new DeviceException($"受信機につなげませんでした。USB を挿し直してからもう一度試してください。（{inner.Message}）", inner);
+            throw new DeviceException(IsNetwork
+                ? $"受信機につなげませんでした。LAN ケーブルと受信機のアドレスを確かめてください。LAN 接続はまだ実機で確認できていません。（{inner.Message}）"
+                : $"受信機につなげませんでした。USB を挿し直してからもう一度試してください。（{inner.Message}）", inner);
         }
     }
 

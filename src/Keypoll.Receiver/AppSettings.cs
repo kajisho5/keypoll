@@ -15,6 +15,10 @@ public sealed record AppSettings
     public double BatteryStopVolts { get; init; } = 2.0;
     /// <summary>旧ソフトのインストーラーから取り出した通信部品のフォルダ。null なら PC に登録済みの部品を使う。</summary>
     public string? VendorFolder { get; init; }
+    /// <summary>受信機とのつなぎ方（<see cref="ReceiverConnection.Usb"/> か <see cref="ReceiverConnection.Network"/>）。</summary>
+    public int ConnectionMode { get; init; } = ReceiverConnection.Usb;
+    /// <summary>LAN でつなぐときの受信機のアドレス。</summary>
+    public string NetworkAddress { get; init; } = "";
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "keypoll");
@@ -27,6 +31,8 @@ public sealed record AppSettings
         if (KeypadCount is < 1 or > CheckBoard.MaxKeypads) return $"台数は 1 から {CheckBoard.MaxKeypads} の間で入れてください。";
         if (BaseId is < 1 or > 32) return "受信機の番号は 1 から 32 の間で入れてください。";
         if (BatteryWarnVolts is < 0.5 or > 5 || BatteryStopVolts is < 0.5 or > 5) return "電池の電圧は 0.5 から 5 の間で入れてください。";
+        if (ConnectionMode is not (ReceiverConnection.Usb or ReceiverConnection.Network)) return "受信機とのつなぎ方は、USB か LAN を選んでください。";
+        if (ConnectionMode == ReceiverConnection.Network && !Practice && ReceiverConnection.ValidateAddress(NetworkAddress) is { } addressProblem) return addressProblem;
         if (BatteryStopVolts > BatteryWarnVolts) return "「使えない」の電圧は「注意」の電圧以下にしてください。";
         return null;
     }
