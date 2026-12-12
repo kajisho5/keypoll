@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Keypoll.Core;
 
-/// <summary>投票の結果の CSV 書き出し。Excel でそのまま開けるよう、BOM つき UTF-8 で書く。</summary>
+/// <summary>投票の結果の書き出し。CSV（Excel でそのまま開けるよう、BOM つき UTF-8）と、Excel 形式（.xlsx）。</summary>
 public static class PollExport
 {
     private const string Time = "yyyy-MM-dd HH:mm:ss";
@@ -17,58 +17,75 @@ public static class PollExport
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
-    /// <summary>質問ごと・回ごとの集計。1行が1回の受付。</summary>
-    public static string BuildSummary(IEnumerable<PollRound> rounds)
+    /// <summary>質問ごと・回ごとの集計の表。1行目は見出し、そのあとは1行が1回の受付。CSV と Excel の両方が、この表から作る。</summary>
+    public static IReadOnlyList<IReadOnlyList<object?>> SummaryRows(IEnumerable<PollRound> rounds)
     {
         ArgumentNullException.ThrowIfNull(rounds);
-        var sb = new StringBuilder();
-        sb.Append("質問,種類,回,開始,締切,回答した台数,対象の台数");
-        for (var i = 1; i <= 10; i++) sb.Append(",選択肢").Append(i);
-        sb.Append(",正解した台数,平均,最小,最大,質問の識別子\r\n");
+        var header = new List<object?> { "質問", "種類", "回", "開始", "締切", "回答した台数", "対象の台数" };
+        for (var i = 1; i <= 10; i++) header.Add("選択肢" + i.ToString(CultureInfo.InvariantCulture));
+        header.AddRange(["正解した台数", "平均", "最小", "最大", "質問の識別子"]);
+        var rows = new List<IReadOnlyList<object?>> { header };
         foreach (var round in rounds)
         {
             var q = round.Question;
             var t = round.Tally();
-            sb.Append(CsvExport.Escape(q.Text)).Append(',')
-              .Append(KindWord(q.Kind)).Append(',')
-              .Append(round.Round).Append(',')
-              .Append(round.OpenedAt?.ToString(Time, CultureInfo.InvariantCulture) ?? "").Append(',')
-              .Append(round.ClosedAt?.ToString(Time, CultureInfo.InvariantCulture) ?? "受付中").Append(',')
-              .Append(t.Responded).Append(',')
-              .Append(t.Eligible);
-            for (var i = 0; i < 10; i++) sb.Append(',').Append(i < t.ChoiceCounts.Count ? t.ChoiceCounts[i].ToString(CultureInfo.InvariantCulture) : "");
-            sb.Append(',').Append(t.CorrectCount?.ToString(CultureInfo.InvariantCulture) ?? "")
-              .Append(',').Append(Number(t.Average))
-              .Append(',').Append(Number(t.Min))
-              .Append(',').Append(Number(t.Max))
-              .Append(',').Append(CsvExport.Escape(q.Id))
-              .Append("\r\n");
+            var row = new List<object?>
+            {
+                q.Text, KindWord(q.Kind), round.Round,
+                round.OpenedAt?.ToString(Time, CultureInfo.InvariantCulture),
+                round.ClosedAt?.ToString(Time, CultureInfo.InvariantCulture) ?? "受付中",
+                t.Responded, t.Eligible,
+            };
+            for (var i = 0; i < 10; i++) row.Add(i < t.ChoiceCounts.Count ? t.ChoiceCounts[i] : null);
+            row.AddRange([t.CorrectCount, t.Average, t.Min, t.Max, q.Id]);
+            rows.Add(row);
         }
-        return sb.ToString();
+        return rows;
     }
 
-    /// <summary>台ごとの、採用された回答。1行が1台の1回の回答。</summary>
-    public static string BuildAnswers(IEnumerable<PollRound> rounds, Roster? roster = null)
+    /// <summary>台ごとの、採用された回答の表。1行目は見出し、そのあとは1行が1台の1回の回答。</summary>
+    public static IReadOnlyList<IReadOnlyList<object?>> AnswerRows(IEnumerable<PollRound> rounds, Roster? roster = null)
     {
         ArgumentNullException.ThrowIfNull(rounds);
         roster ??= Roster.Empty;
-        var sb = new StringBuilder();
-        sb.Append("質問,回,番号,名前,所属,回答,受け取った時刻,質問の識別子\r\n");
+        var rows = new List<IReadOnlyList<object?>> { new object?[] { "質問", "回", "番号", "名前", "所属", "回答", "受け取った時刻", "質問の識別子" } };
         foreach (var round in rounds)
         {
             foreach (var (keyId, press) in round.EffectiveAnswers().OrderBy(a => a.Key))
             {
                 var person = roster.Find(keyId);
-                sb.Append(CsvExport.Escape(round.Question.Text)).Append(',')
-                  .Append(round.Round).Append(',')
-                  .Append(keyId).Append(',')
-                  .Append(CsvExport.Escape(person?.Name ?? "")).Append(',')
-                  .Append(CsvExport.Escape(person?.Group ?? "")).Append(',')
-                  .Append(CsvExport.Escape(AnswerWord(round.Question.Kind, press.Value))).Append(',')
-                  .Append(press.At.ToString(Time, CultureInfo.InvariantCulture)).Append(',')
-                  .Append(CsvExport.Escape(round.Question.Id))
-                  .Append("\r\n");
+                rows.Add(new object?[]
+                {
+                    round.Question.Text, round.Round, keyId, person?.Name ?? "", person?.Group ?? "",
+                    AnswerWord(round.Question.Kind, press.Value), press.At.ToString(Time, CultureInfo.InvariantCulture), round.Question.Id,
+                });
             }
+        }
+        return rows;
+    }
+
+    public static string BuildSummary(IEnumerable<PollRound> rounds) => Csv(SummaryRows(rounds));
+
+    public static string BuildAnswers(IEnumerable<PollRound> rounds, Roster? roster = null) => Csv(AnswerRows(rounds, roster));
+
+    private static string Csv(IReadOnlyList<IReadOnlyList<object?>> rows)
+    {
+        var sb = new StringBuilder();
+        foreach (var row in rows)
+        {
+            for (var i = 0; i < row.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(row[i] switch
+                {
+                    null => "",
+                    string text => CsvExport.Escape(text),
+                    int whole => whole.ToString(CultureInfo.InvariantCulture),
+                    double number => number.ToString("0.###", CultureInfo.InvariantCulture),
+                    _ => throw new InvalidOperationException($"表に入れられない値です：{row[i]}"),
+                });
+            }
+            sb.Append("\r\n");
         }
         return sb.ToString();
     }
@@ -101,9 +118,24 @@ public static class PollExport
         return text;
     }
 
-    private static string Number(double? value) => value?.ToString("0.###", CultureInfo.InvariantCulture) ?? "";
+    public const string SummarySheet = "集計";
+    public const string AnswersSheet = "回答";
 
-    /// <summary>集計と、台ごとの回答を、2つのファイルに書く。回答のファイルの場所を返す。</summary>
+    /// <summary>名前が .xlsx で終わるなら Excel 形式で書く。</summary>
+    public static bool IsXlsx(string path) => string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>集計と、台ごとの回答を、Excel の1つのファイル（シート2枚）に書く。小数は 0.001 の位までにそろえる（CSV と同じ）。</summary>
+    public static void WriteXlsx(string path, IReadOnlyList<PollRound> rounds, Roster? roster = null) =>
+        XlsxWriter.Write(path,
+        [
+            new XlsxSheet(SummarySheet, Rounded(SummaryRows(rounds))),
+            new XlsxSheet(AnswersSheet, AnswerRows(rounds, roster)),
+        ]);
+
+    private static IReadOnlyList<IReadOnlyList<object?>> Rounded(IReadOnlyList<IReadOnlyList<object?>> rows) =>
+        [.. rows.Select(row => (IReadOnlyList<object?>)[.. row.Select(cell => cell is double number ? Math.Round(number, 3) : cell)])];
+
+    /// <summary>集計と、台ごとの回答を、2つの CSV ファイルに書く。回答のファイルの場所を返す。</summary>
     public static string Write(string summaryPath, IReadOnlyList<PollRound> rounds, Roster? roster = null)
     {
         var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);

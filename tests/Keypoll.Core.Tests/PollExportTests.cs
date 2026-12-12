@@ -83,6 +83,59 @@ public class PollExportTests
     }
 
     [Fact]
+    public void Excel形式では_1つのファイルに集計と回答のシートができ_CSVと同じ中身が入る()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"keypoll-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var path = Path.Combine(folder, "vote.XLSX");
+            Assert.True(PollExport.IsXlsx(path));
+            Assert.False(PollExport.IsXlsx(Path.Combine(folder, "vote.csv")));
+            var roster = new Roster([new RosterEntry(1, "架空 太郎", "第一班")]);
+            var rounds = HostWithVotes().History();
+            PollExport.WriteXlsx(path, rounds, roster);
+            Assert.Single(Directory.GetFiles(folder));
+
+            using var zip = new System.IO.Compression.ZipArchive(File.OpenRead(path));
+            System.Xml.Linq.XNamespace main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            List<List<string>> Read(string part)
+            {
+                using var stream = zip.GetEntry(part)!.Open();
+                var sheet = System.Xml.Linq.XDocument.Load(stream);
+                return [.. sheet.Descendants(main + "row").Select(row => row.Elements(main + "c")
+                    .Select(c => (string)c.Attribute("r")! + "=" + ((string?)c.Element(main + "v") ?? (string?)c.Element(main + "is")?.Element(main + "t"))).ToList())];
+            }
+            using (var stream = zip.GetEntry("xl/workbook.xml")!.Open())
+                Assert.Equal(["集計", "回答"], System.Xml.Linq.XDocument.Load(stream).Descendants(main + "sheet").Select(s => (string)s.Attribute("name")!));
+
+            // 集計：見出しと、受付2回ぶん。数は数字のまま入る
+            var summary = Read("xl/worksheets/sheet1.xml");
+            Assert.Equal(3, summary.Count);
+            Assert.Equal(PollExport.BuildSummary(rounds).Split("\r\n")[0].Split(','), summary[0].Select(c => c.Split('=', 2)[1]));
+            Assert.Contains("A2=昼の弁当は、どれがよいですか", summary[1]);
+            Assert.Contains("F2=2", summary[1]);   // 回答した台数
+            Assert.Contains("G2=5", summary[1]);   // 対象の台数
+            Assert.Contains("J2=1", summary[1]);   // 選択肢3
+            Assert.Contains("Q2=1", summary[1]);   // 選択肢10
+            Assert.Contains("A3==1+1, \"年齢\"", summary[2]); // 式に見える質問文も、文字のまま
+            Assert.Contains("S3=31.25", summary[2]); // 平均
+            Assert.DoesNotContain(summary[2], c => c.StartsWith("H3=", StringComparison.Ordinal)); // 数字入力に選択肢の数は無い
+
+            // 回答：1行が1台。複数選んだ答えは空白でつなぎ、番号は数字
+            var answers = Read("xl/worksheets/sheet2.xml");
+            Assert.Equal(5, answers.Count);
+            Assert.Equal(["A2=昼の弁当は、どれがよいですか", "B2=1", "C2=1", "D2=架空 太郎", "E2=第一班", "F2=3 5", "G2=2026-12-12 13:00:06", "H2=q-ben"], answers[1]);
+            Assert.Contains("F3=1 10", answers[2]);
+            Assert.Contains("F4=42.5", answers[3]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void 書き出すと_集計と回答の2つのファイルができる()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"keypoll-test-{Guid.NewGuid():N}");
