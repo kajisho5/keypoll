@@ -26,6 +26,10 @@ namespace Keypoll.PowerPointAddIn
         public string QuestionId = "";
         /// <summary>制限時間つきの受付の、残りの秒数。制限時間が無いとき、締め切ったあとは null。</summary>
         public int? SecondsLeft;
+        public bool HasCheck;
+        public bool Checking;
+        public bool CheckDone;
+        public int CheckTotal, CheckResponded, CheckStop, CheckWarn;
     }
 
     /// <summary>つなぐ先と役目の保存。受信機アプリの設定と同じフォルダに置く。</summary>
@@ -209,6 +213,16 @@ namespace Keypoll.PowerPointAddIn
                 if (tally.TryGetValue("min", out var mn) && mn != null) reply.Min = Convert.ToDouble(mn);
                 if (tally.TryGetValue("max", out var mx) && mx != null) reply.Max = Convert.ToDouble(mx);
                 if (tally.TryGetValue("secondsLeft", out var sl) && sl != null) reply.SecondsLeft = Convert.ToInt32(sl);
+            }
+            if (root.TryGetValue("check", out var ck) && ck is Dictionary<string, object> check)
+            {
+                reply.HasCheck = true;
+                reply.Checking = check.TryGetValue("checking", out var cg) && cg is bool cgValue && cgValue;
+                reply.CheckDone = check.TryGetValue("done", out var cd) && cd is bool cdValue && cdValue;
+                reply.CheckTotal = check.TryGetValue("total", out var ct) ? Convert.ToInt32(ct) : 0;
+                reply.CheckResponded = check.TryGetValue("responded", out var cr) ? Convert.ToInt32(cr) : 0;
+                reply.CheckStop = check.TryGetValue("stopCount", out var cs) ? Convert.ToInt32(cs) : 0;
+                reply.CheckWarn = check.TryGetValue("warnCount", out var cw) ? Convert.ToInt32(cw) : 0;
             }
             return reply;
         }

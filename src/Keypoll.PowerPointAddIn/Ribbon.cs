@@ -28,6 +28,8 @@ namespace Keypoll.PowerPointAddIn
         public const string Status = "status";
         public const string Detail = "detail";
         public const string Refresh = "refresh";
+        public const string CheckInfo = "checkInfo";
+        public const string Check = "check";
         public const string Kind = "kind";
         public const string Choices = "choices";
         public const string Correct = "correct";
@@ -60,6 +62,8 @@ namespace Keypoll.PowerPointAddIn
           <labelControl id=""detail"" getLabel=""GetLabel"" />
           <button id=""refresh"" label=""状態を確かめる"" onAction=""OnButton"" />
           <button id=""launch"" label=""受信機アプリを起動"" getEnabled=""GetEnabled"" onAction=""OnButton"" />
+          <labelControl id=""checkInfo"" getLabel=""GetLabel"" />
+          <button id=""check"" label=""全台をチェック"" screentip=""受信機アプリの機器チェックを始めます"" onAction=""OnButton"" />
         </group>
         <group id=""questionGroup"" label=""質問の準備"">
           <dropDown id=""kind"" label=""質問の種類"" sizeString=""ＷＷＷＷＷ"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />

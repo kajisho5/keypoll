@@ -227,6 +227,60 @@ public class AddInLinkTests
     }
 
     [Fact]
+    public void 機器チェックの頼みごとは_受付中は断り_それ以外は始めてまとめを返す()
+    {
+        var started = 0;
+        string? problem = null;
+        var report = new CheckReport(false, false, 100, 0, 0, 0);
+        var host = new PollHost(() => 100, () => true, checkReport: () => report,
+            startCheck: () => { if (problem is null) { started++; report = report with { Checking = true }; } return problem; });
+        var server = new LinkServer(host.Handle);
+
+        // アドインが読む名前（check、checking、done、total…）で送られる
+        var json = System.Text.Json.JsonSerializer.Serialize(server.Handle(QuestionSpec.StatusJson), LinkProtocol.Json);
+        Assert.Contains("\"check\":{\"checking\":false,\"done\":false,\"total\":100,\"responded\":0,\"stopCount\":0,\"warnCount\":0}", json);
+
+        Assert.True(server.Handle(QuestionSpec.CheckJson).Ok);
+        Assert.Equal(1, started);
+        report = report with { Checking = false };
+        started = 0;
+
+        var reply = host.Handle(new LinkRequest { Type = "check" });
+        Assert.True(reply.Ok);
+        Assert.True(reply.Check!.Checking);
+        Assert.Equal(1, started);
+
+        problem = "受信機につながっていません。";
+        var refused = host.Handle(new LinkRequest { Type = "check" });
+        Assert.False(refused.Ok);
+        Assert.Equal(problem, refused.Error);
+
+        problem = null;
+        Assert.True(host.Handle(new LinkRequest { Type = "start", Question = new Question { Id = "q-1", Kind = QuestionKind.SingleChoice, ChoiceCount = 3 } }).Ok);
+        var busy = host.Handle(new LinkRequest { Type = "check" });
+        Assert.False(busy.Ok);
+        Assert.Contains("受付中", busy.Error);
+        Assert.Equal(1, started);
+    }
+
+    [Fact]
+    public void 機器チェックに対応していない受信機アプリは_理由を返す()
+    {
+        var host = new PollHost(() => 10, () => true);
+        Assert.Null(host.Handle(new LinkRequest { Type = "status" }).Check);
+        Assert.False(host.Handle(new LinkRequest { Type = "check" }).Ok);
+    }
+
+    [Fact]
+    public void 機器チェックのまとめを1行にする()
+    {
+        Assert.Equal("", QuestionSpec.CheckLine(false, false, false, 0, 0, 0, 0));
+        Assert.Equal("機器チェック：まだしていません", QuestionSpec.CheckLine(true, false, false, 300, 0, 0, 0));
+        Assert.Equal("機器チェック中：応答 120 / 300 台　使えない 1　注意 2", QuestionSpec.CheckLine(true, true, false, 300, 120, 1, 2));
+        Assert.Equal("機器チェック済み：応答 298 / 300 台　使えない 1　注意 1", QuestionSpec.CheckLine(true, false, true, 300, 298, 1, 1));
+    }
+
+    [Fact]
     public void 状態と締切と集計の頼みごとが通る()
     {
         var (server, host) = NewHost();

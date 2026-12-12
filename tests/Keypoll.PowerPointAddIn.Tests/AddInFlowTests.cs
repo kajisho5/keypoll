@@ -527,6 +527,54 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         [Fact]
+        public void タブから機器チェックを始めて進み具合を見られ_受付中は始められない()
+        {
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            Assert.Empty(_messages);
+
+            // 受信機アプリが無いときは、理由を知らせる
+            Assert.False(LinkPipe.Send(QuestionSpec.StatusJson).Ok, "テストの前から受信機アプリが動いています。止めてから実行してください。");
+            Press(Ribbon.Check);
+            Assert.Contains("起動していません", Assert.Single(_messages));
+            _messages.Clear();
+
+            StartReceiver();
+            Press(Ribbon.Refresh);
+            Assert.Equal("機器チェック：まだしていません", Label(Ribbon.CheckInfo));
+
+            // 受付中は始められない（アドインが止める）
+            var show = StartShow();
+            GoTo(show, question);
+            Assert.True(Space());
+            Press(Ribbon.Check);
+            Assert.Contains("受付中", Assert.Single(_messages));
+            _messages.Clear();
+            Assert.True(Space()); // 締切
+            EndShow();
+
+            // 受付中でなければ始まり、押したあとは自分で進み具合を取り続ける
+            Press(Ribbon.Check);
+            Assert.Empty(_messages);
+            Assert.StartsWith("機器チェック中：応答 ", Label(Ribbon.CheckInfo));
+            PollUntil(() => Label(Ribbon.CheckInfo).StartsWith("機器チェック中：応答 ") && !Label(Ribbon.CheckInfo).StartsWith("機器チェック中：応答 0 /"),
+                "機器チェックの応答が増えるのを待った（今の表示：" + Label(Ribbon.CheckInfo) + "）");
+
+            // もう始まっているときは、受信機アプリが断る
+            Press(Ribbon.Check);
+            Assert.Contains("もう始まっています", Assert.Single(_messages));
+            _messages.Clear();
+
+            // バックアップ（見るだけ）の PC からは始めない
+            LinkPipe.Settings = new LinkSettings { UseServer = true, Address = "127.0.0.1", Key = "abcdef", WatchOnly = true };
+            Press(Ribbon.Check);
+            Assert.Contains("バックアップ", Assert.Single(_messages));
+        }
+
+        [Fact]
         public void 旧ソフトで作った質問スライドを取り込む()
         {
             // 何も無いファイル
