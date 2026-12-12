@@ -44,7 +44,8 @@ jobs:
             @{ name = "normal-1000";  args = "--scenario normal --count 1000" },
             @{ name = "alert-250";    args = "--scenario alert --count 250" },
             @{ name = "checking-300"; args = "--scenario checking --count 300" },
-            @{ name = "idle-100";     args = "--scenario idle --count 100" }
+            @{ name = "idle-100";     args = "--scenario idle --count 100" },
+            @{ name = "settings-100"; args = "--scenario settings --count 100" }
           )
           foreach ($c in $cases) {
             $png = Join-Path (Resolve-Path shots) "$($c.name).png"
@@ -53,6 +54,72 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "撮影に失敗しました: $($c.name)（終了コード $($p.ExitCode)）" }
             if (-not (Test-Path $png)) { throw "画像ができていません: $($c.name)" }
           }
+
+      - name: アドインをビルドして配布物に入れる
+        shell: pwsh
+        run: |
+          dotnet build src/Keypoll.PowerPointAddIn -c Release
+          if ($LASTEXITCODE -ne 0) { throw "アドインのビルドに失敗しました" }
+          New-Item -ItemType Directory -Force out\addin | Out-Null
+          Copy-Item src\Keypoll.PowerPointAddIn\bin\Release\net48\Keypoll.PowerPointAddIn.dll out\addin\
+
+      # PowerPoint は無いので、PowerPoint の代わりの入れ物を使う。受信機アプリは本物（練習モード）を起動する
+      - name: アドインを受信機アプリにつないで動かす
+        env:
+          KEYPOLL_EXE: ${{ github.workspace }}\out\keypoll.exe
+        run: dotnet test tests/Keypoll.PowerPointAddIn.Tests -c Release
+
+      # PowerPoint と同じ探し方（名前から部品を探して読み込む）で、64ビットと32ビットの両方から呼べることを確かめる
+      - name: アドインを入れる・外すを確かめる
+        shell: pwsh
+        run: |
+          function Invoke-Keypoll([string]$option) {
+            $err = Join-Path $env:RUNNER_TEMP "keypoll-err.txt"
+            $p = Start-Process -FilePath out\keypoll.exe -ArgumentList $option -PassThru -Wait -RedirectStandardError $err
+            if ($p.ExitCode -ne 0) { throw "keypoll.exe $option が失敗しました: $(Get-Content $err -Raw)" }
+          }
+          $clsid = "HKCU\Software\Classes\CLSID\{BA85E24B-57F9-4D64-AE12-FCC956055071}"
+          $addin = "HKCU:\Software\Microsoft\Office\PowerPoint\Addins\Keypoll.PowerPointAddIn"
+          $hosts = @("$env:WINDIR\System32\cscript.exe", "$env:WINDIR\SysWOW64\cscript.exe")
+          $vbs = Join-Path $env:RUNNER_TEMP "addin-check.vbs"
+          @(
+            'On Error Resume Next',
+            'Set addIn = CreateObject("Keypoll.PowerPointAddIn")',
+            'If Err.Number <> 0 Then',
+            '  WScript.Echo "create failed: " & Err.Description',
+            '  WScript.Quit 2',
+            'End If',
+            'xml = addIn.GetCustomUI("Microsoft.PowerPoint.Presentation")',
+            'If Err.Number <> 0 Then',
+            '  WScript.Echo "call failed: " & Err.Description',
+            '  WScript.Quit 3',
+            'End If',
+            'If InStr(xml, "keypollTab") > 0 Then WScript.Echo "ribbon ok: " & Len(xml) & " chars"'
+          ) | Set-Content -Encoding ascii $vbs
+          # 終了コードは当てにせず、最後まで進んだときだけ出る1行で判定する
+          function Test-AddIn([string]$scriptHost) {
+            $out = (& $scriptHost //nologo $vbs 2>&1 | Out-String)
+            Write-Host "$scriptHost : $($out.Trim())"
+            return $out -match "ribbon ok: \d+ chars"
+          }
+
+          Invoke-Keypoll "--install-addin"
+          if ((Get-ItemProperty $addin).LoadBehavior -ne 3) { throw "PowerPoint のアドイン一覧に、起動時に読み込む指定で入っていません" }
+          foreach ($h in $hosts) {
+            if (-not (Test-AddIn $h)) { throw "アドインを呼び出せませんでした: $h" }
+          }
+
+          Invoke-Keypoll "--remove-addin"
+          if (Test-Path $addin) { throw "外したのに、PowerPoint のアドイン一覧に残っています" }
+          foreach ($view in @("/reg:64", "/reg:32")) {
+            reg query $clsid $view 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { throw "外したのに、部品の登録が残っています（$view）" }
+          }
+          if (Test-Path "$env:APPDATA\keypoll\addin\Keypoll.PowerPointAddIn.dll") { throw "外したのに、アドインのファイルが残っています" }
+          foreach ($h in $hosts) {
+            if (Test-AddIn $h) { throw "外したのに、アドインを呼び出せてしまいました: $h" }
+          }
+          $global:LASTEXITCODE = 0
 
       - name: 配布用にまとめる
         shell: pwsh
@@ -96,4 +163,4 @@ jobs:
           gh release create "v$VERSION" keypoll-*-win-x86.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "keypoll バージョン $VERSION" \
-            --notes "機器チェック画面の最初のバージョンです。練習モード（架空のデータ）で動きます。実機の受信機との通信は未確認です。zip を展開して keypoll.exe を実行してください。"
+            --notes "PowerPoint 用のアドインを足したバージョンです。受信機アプリの「設定」→「PowerPoint にアドインを入れる」で入ります。練習モード（架空のデータ）で動きます。本物の PowerPoint での動作と、実機の受信機との通信は未確認です。本番で使っている PC では試さないでください。zip を展開して keypoll.exe を実行してください。"

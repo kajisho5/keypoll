@@ -229,6 +229,16 @@
                     <Button Style="{StaticResource Key}" Content="旧ソフトのインストーラーから通信部品を取り込む" Click="ImportVendor_Click" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="記録ファイルの場所を開く" Click="OpenLogFolder_Click" />
                 </StackPanel>
+                <!-- パワポ用アドイン -->
+                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding AddInText}" />
+                        <StackPanel Orientation="Horizontal">
+                            <Button Style="{StaticResource Key}" Content="PowerPoint にアドインを入れる" Command="{Binding InstallAddInCommand}" Margin="0,0,6,0" />
+                            <Button Style="{StaticResource Key}" Content="アドインを外す" Command="{Binding RemoveAddInCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
 

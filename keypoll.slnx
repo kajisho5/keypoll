@@ -1,9 +1,11 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Keypoll.Core/Keypoll.Core.csproj" />
+    <Project Path="src/Keypoll.PowerPointAddIn/Keypoll.PowerPointAddIn.csproj" />
     <Project Path="src/Keypoll.Receiver/Keypoll.Receiver.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Keypoll.Core.Tests/Keypoll.Core.Tests.csproj" />
+    <Project Path="tests/Keypoll.PowerPointAddIn.Tests/Keypoll.PowerPointAddIn.Tests.csproj" />
   </Folder>
 </Solution>

@@ -1,0 +1,130 @@
+#nullable disable
+using System.Globalization;
+using System.Text;
+
+namespace Keypoll.PowerPointAddIn
+{
+    internal enum SpecKind
+    {
+        SingleChoice = 0,
+        MultiChoice = 1,
+        Number = 2,
+        Attendance = 3,
+    }
+
+    /// <summary>
+    /// スライドのタグに入れる質問の設定。
+    /// 受信機アプリ（Keypoll.Core）の型は参照できないので、同じ決まりをここに書いてある。
+    /// 食い違いはテスト（AddInSharedTests）で見つける。
+    /// </summary>
+    internal sealed class QuestionSpec
+    {
+        public const string TagId = "KEYPOLL_ID";
+        public const string TagKind = "KEYPOLL_KIND";
+        public const string TagChoices = "KEYPOLL_CHOICES";
+        public const string TagMax = "KEYPOLL_MAX";
+        /// <summary>結果スライドに付ける。値は元の質問の識別子。</summary>
+        public const string TagResultOf = "KEYPOLL_RESULT_OF";
+        /// <summary>アドインが描いた図形に付ける。描き直すときに、この印の図形だけを消す。</summary>
+        public const string TagDrawn = "KEYPOLL_DRAWN";
+
+        public const int MinChoices = 2;
+        public const int MaxChoices = 10;
+        public const int DefaultChoices = 4;
+
+        /// <summary>受信機アプリとの通信とタグで使う、種類の言葉。並びは <see cref="SpecKind"/> と同じ。</summary>
+        private static readonly string[] KindWords = { "singleChoice", "multiChoice", "number", "attendance" };
+
+        /// <summary>画面に出す、種類の名前。並びは <see cref="SpecKind"/> と同じ。</summary>
+        public static readonly string[] KindLabels = { "1つ選ぶ", "複数選ぶ", "数字入力", "出席確認" };
+
+        public string Id { get; private set; }
+        public SpecKind Kind { get; private set; }
+        /// <summary>選択肢の数。選択式でないときは 0。</summary>
+        public int Choices { get; private set; }
+        /// <summary>選べる数の上限。1つ選ぶ質問は 1、複数選ぶ質問は選択肢の数まで。</summary>
+        public int Max { get; private set; }
+
+        public bool HasChoices => Kind == SpecKind.SingleChoice || Kind == SpecKind.MultiChoice;
+        public string KindWord => KindWords[(int)Kind];
+
+        public static bool KindHasChoices(SpecKind kind) => kind == SpecKind.SingleChoice || kind == SpecKind.MultiChoice;
+
+        /// <summary>リボンで選んだ内容から設定を作る。複数選ぶ質問は、選択肢の数まで選べる設定にする。</summary>
+        public static QuestionSpec Create(string id, SpecKind kind, int choices)
+        {
+            if (!KindHasChoices(kind)) return new QuestionSpec { Id = id, Kind = kind, Choices = 0, Max = 1 };
+            if (choices < MinChoices) choices = MinChoices;
+            if (choices > MaxChoices) choices = MaxChoices;
+            return new QuestionSpec { Id = id, Kind = kind, Choices = choices, Max = kind == SpecKind.MultiChoice ? choices : 1 };
+        }
+
+        /// <summary>
+        /// スライドのタグから設定を読む。識別子が空なら質問ではない（null を返し、problem も null）。
+        /// 識別子はあるのに中身が読めないときは null を返し、problem に理由を入れる。
+        /// </summary>
+        public static QuestionSpec FromTags(string id, string kind, string choices, string max, out string problem)
+        {
+            problem = null;
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            var kindIndex = System.Array.IndexOf(KindWords, kind ?? "");
+            if (kindIndex < 0)
+            {
+                problem = "このスライドの質問の設定が読めません（種類）。「このスライドを質問にする」で設定し直してください。";
+                return null;
+            }
+            var specKind = (SpecKind)kindIndex;
+            if (!KindHasChoices(specKind)) return new QuestionSpec { Id = id, Kind = specKind, Choices = 0, Max = 1 };
+            if (!int.TryParse(choices, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count < MinChoices || count > MaxChoices)
+            {
+                problem = "このスライドの質問の設定が読めません（選択肢の数）。「このスライドを質問にする」で設定し直してください。";
+                return null;
+            }
+            var limit = 1;
+            if (specKind == SpecKind.MultiChoice
+                && (!int.TryParse(max, NumberStyles.None, CultureInfo.InvariantCulture, out limit) || limit < 1 || limit > count))
+            {
+                problem = "このスライドの質問の設定が読めません（選べる数）。「このスライドを質問にする」で設定し直してください。";
+                return null;
+            }
+            return new QuestionSpec { Id = id, Kind = specKind, Choices = count, Max = limit };
+        }
+
+        /// <summary>画面に出す短い説明（例：「1つ選ぶ・4択」）。</summary>
+        public string Describe() =>
+            HasChoices ? KindLabels[(int)Kind] + "・" + Choices.ToString(CultureInfo.InvariantCulture) + "択" : KindLabels[(int)Kind];
+
+        /// <summary>受信機アプリへ送る「受付開始」の1行。</summary>
+        public string ToStartJson()
+        {
+            var json = new StringBuilder(160);
+            json.Append("{\"type\":\"start\",\"question\":{\"id\":").Append(Quote(Id));
+            json.Append(",\"kind\":").Append(Quote(KindWord));
+            json.Append(",\"choiceCount\":").Append(Choices.ToString(CultureInfo.InvariantCulture));
+            json.Append(",\"maxSelections\":").Append(Max.ToString(CultureInfo.InvariantCulture));
+            json.Append("}}");
+            return json.ToString();
+        }
+
+        public const string StatusJson = "{\"type\":\"status\"}";
+        public const string CloseJson = "{\"type\":\"close\"}";
+        public const string TallyJson = "{\"type\":\"tally\"}";
+
+        /// <summary>JSON の文字列にする。タグは利用者が書き換えられるので、どんな文字が来ても壊れない形にする。</summary>
+        internal static string Quote(string text)
+        {
+            var quoted = new StringBuilder(text.Length + 2);
+            quoted.Append('"');
+            foreach (var ch in text)
+            {
+                if (ch == '"') quoted.Append("\\\"");
+                else if (ch == '\\') quoted.Append("\\\\");
+                else if (ch < 0x20 || ch == 0x7F || ch == 0x2028 || ch == 0x2029)
+                    quoted.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                else quoted.Append(ch);
+            }
+            quoted.Append('"');
+            return quoted.ToString();
+        }
+    }
+}
