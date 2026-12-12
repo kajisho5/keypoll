@@ -501,6 +501,83 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         [Fact]
+        public void 途中から替わったPCは_済んだ質問の結果を出し_受付をやり直さない()
+        {
+            StartReceiver();
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            var id = question.Tags.Item("KEYPOLL_ID");
+            var show = StartShow();
+            GoTo(show, question);
+            Click(show, question, "start");
+            PollUntil(() => Responded(Label(Ribbon.Detail)) >= 5, "回答数が増えませんでした");
+            Click(show, question, "show");
+            var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
+            Assert.False(closed.IsOpen);
+            var expected = closed.ChoiceCounts.Select(c => BarLayout.Percent(c, closed.Responded)).ToArray();
+
+            // --- ここでメイン PC が止まった想定。同じファイルを開いている別の PowerPoint が、途中から替わる ---
+            var otherApp = new FakeApp();
+            var otherEdit = new FakeWindow();
+            otherApp.Windows.Add(otherEdit);
+            var otherPresentation = new FakePresentation();
+            var other = new Connect();
+            var otherMessages = new List<string>();
+            other.ShowMessage = otherMessages.Add;
+            other.SaveLink = saved => { };
+            other.Attach(otherApp);
+            other.OnRibbonLoad(new FakeRibbon());
+            try
+            {
+                var otherQuestion = otherPresentation.Slides.Add(1, 12);
+                otherQuestion.Shapes.AddTitle("好きな季節は？");
+                otherQuestion.Shapes.AddBody("春\r夏\r秋\r冬");
+                otherQuestion.Tags.Add("KEYPOLL_ID", id);
+                otherEdit.View.Current = otherQuestion;
+                other.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+                other.OnButton(new FakeControl(Ribbon.MakeQuestion));
+                string OtherDetail() => other.GetLabel(new FakeControl(Ribbon.Detail));
+                string[] Percents() => otherQuestion.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToArray();
+
+                var otherShow = new FakeWindow();
+                otherApp.SlideShowWindows.Add(otherShow);
+                other.HandleSlideShowBegin(otherShow);
+                otherShow.View.Current = otherQuestion;
+                other.HandleSlideShowNextSlide(otherShow);
+                // 済んだ質問は、入っただけで結果が出る
+                Assert.StartsWith("結果を出しました　", OtherDetail());
+                Assert.Equal(expected, Percents());
+
+                // 送りのボタンを押しても、受付をやり直さない
+                other.HandleSlideShowNextClick(otherShow, otherQuestion.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == "start"));
+                Assert.Equal("締切済みです。やり直すときは「受付開始」を押してください", OtherDetail());
+                var after = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
+                Assert.False(after.IsOpen);
+                Assert.Equal(closed.Responded, after.Responded);
+                Assert.Equal(expected, Percents());
+
+                // やり直したいときは、タブの「受付開始」でできる
+                other.OnButton(new FakeControl(Ribbon.Open));
+                Assert.Empty(otherMessages);
+                Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(id)).IsOpen);
+                other.OnButton(new FakeControl(Ribbon.Close));
+                otherApp.SlideShowWindows.Clear();
+                other.HandleSlideShowEnd();
+                Assert.Empty(otherMessages);
+            }
+            finally
+            {
+                var none = Array.CreateInstance(typeof(object), 0);
+                other.OnDisconnection(0, ref none);
+            }
+            EndShow();
+            Assert.Empty(_messages);
+        }
+
+        [Fact]
         public void タブから受信機アプリを起動し_正解と制限時間つきの質問を通す()
         {
             var exe = Environment.GetEnvironmentVariable("KEYPOLL_EXE");

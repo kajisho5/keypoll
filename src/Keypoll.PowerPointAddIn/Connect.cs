@@ -1047,7 +1047,7 @@ namespace Keypoll.PowerPointAddIn
                 if (step == QuestionSpec.StepStart)
                 {
                     if (_activeId == spec.Id) return; // 戻ってもう一度進めただけ
-                    if (_closedTallies.ContainsKey(spec.Id))
+                    if (_closedTallies.ContainsKey(spec.Id) || (!WatchOnly && LearnClosed(spec.Id)))
                     {
                         // うっかり進めて結果を消さない。やり直すときは「受付開始」を押してもらう
                         SetDetail("締切済みです。やり直すときは「受付開始」を押してください");
@@ -1064,6 +1064,19 @@ namespace Keypoll.PowerPointAddIn
                     ShowInPlace(slide, spec);
                 }
             }, false);
+        }
+
+        /// <summary>
+        /// この PowerPoint は知らないが、受信機アプリではもう締め切ってある質問か。そうなら、その集計を覚える。
+        /// 途中からバックアップ PC に替わったとき（開き直した PowerPoint も同じ）に、
+        /// 済んだ質問の受付を送りのボタンでやり直してしまわないための確かめ。
+        /// </summary>
+        private bool LearnClosed(string questionId)
+        {
+            var reply = LinkPipe.Send(QuestionSpec.TallyJsonFor(questionId));
+            if (!reply.Ok || !reply.HasTally || reply.QuestionId != questionId || reply.IsOpen) return false;
+            _closedTallies[questionId] = reply;
+            return true;
         }
 
         /// <summary>締め切った集計があれば、質問スライドの上に結果を出す。</summary>
@@ -1204,7 +1217,7 @@ namespace Keypoll.PowerPointAddIn
                 }
                 // ボタンで受付を始める質問。このスライドショーで締め切った結果があれば出し直し、
                 // 無ければ、前から残っている棒や見本を消して待つ
-                if (_closedTallies.ContainsKey(spec.Id))
+                if (_closedTallies.ContainsKey(spec.Id) || LearnClosed(spec.Id))
                 {
                     ShowInPlace(slide, spec);
                     return;
