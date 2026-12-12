@@ -74,7 +74,22 @@ namespace Keypoll.PowerPointAddIn.Tests
             _addIn.HandleSlideShowNextSlide(show);
         }
 
-        /// <summary>質問スライドで、クリックで進む段取りを1つ進める（PowerPoint が出来事を送るのと同じ）。</summary>
+        /// <summary>スライドショーでスペースキーを押す。投票に使われたら true（PowerPoint には渡らない）。</summary>
+        private bool Space() => _addIn.HandleSpaceKey();
+
+        /// <summary>バージョン 0.13.0 までの作り（見えない目印の図形とアニメーション）の質問スライドにする。</summary>
+        private static void MakeOldStyle(FakeSlide slide)
+        {
+            foreach (var step in new[] { "start", "close", "show" })
+            {
+                var mark = slide.Shapes.AddShape(1, 0f, 0f, 1f, 1f);
+                mark.Tags.Add("KEYPOLL_STEP", step);
+                slide.TimeLine.MainSequence.AddEffect(mark, 1, 0, 1);
+            }
+            slide.Tags.Add("KEYPOLL_STEP", "1");
+        }
+
+        /// <summary>前のバージョンの質問スライドで、クリックで進む段取りを1つ進める（PowerPoint が出来事を送るのと同じ）。</summary>
         private void Click(FakeWindow show, FakeSlide slide, string step)
         {
             var effect = slide.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == step);
@@ -148,9 +163,9 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Equal(id, slide.Tags.Item("KEYPOLL_ID"));
             Assert.Equal("singleChoice", slide.Tags.Item("KEYPOLL_KIND"));
             Assert.Equal("1", slide.Tags.Item("KEYPOLL_MAX"));
-            // クリックで進む段取り（受付開始、結果表示）は、押し直しても2つのまま
-            Assert.Equal("1", slide.Tags.Item("KEYPOLL_STEP"));
-            Assert.Equal(new[] { "start", "close", "show" }, slide.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
+            // スペースキーで進める質問の印が付く。スライドを送るキーで投票が進まないよう、目印の図形もアニメーションも入れない
+            Assert.Equal("key", slide.Tags.Item("KEYPOLL_STEP"));
+            Assert.Empty(slide.TimeLine.MainSequence.Effects);
             Assert.Empty(slide.Drawn); // 答えの行が無いスライドには、棒を出さない
 
             Press(Ribbon.AddResult);
@@ -230,15 +245,15 @@ namespace Keypoll.PowerPointAddIn.Tests
             // もう一度「質問にする」を押しても、見本と段取りは増えない
             Press(Ribbon.MakeQuestion);
             Assert.Equal(8, slide.Drawn.Count());
-            Assert.Equal(3, slide.Shapes.All.Count(s => s.Tags.Item("KEYPOLL_STEP").Length > 0));
-            Assert.Equal(new[] { "start", "close", "show" }, slide.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
+            Assert.DoesNotContain(slide.Shapes.All, s => s.Tags.Item("KEYPOLL_STEP").Length > 0);
 
-            // バージョン 0.12.0 までに作ったスライド（締切の段取りが無い）は、「質問にする」で順番どおりに作り直す
-            slide.Shapes.All.Single(s => s.Tags.Item("KEYPOLL_STEP") == "close").Delete();
-            Assert.Equal(new[] { "start", "show" }, slide.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
+            // バージョン 0.13.0 までに作ったスライド（目印の図形で進む）は、「質問にする」でスペースキーの形に直す
+            MakeOldStyle(slide);
+            Assert.Equal(3, slide.TimeLine.MainSequence.Effects.Count);
             Press(Ribbon.MakeQuestion);
-            Assert.Equal(new[] { "start", "close", "show" }, slide.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
-            Assert.Equal(3, slide.Shapes.All.Count(s => s.Tags.Item("KEYPOLL_STEP").Length > 0));
+            Assert.Equal("key", slide.Tags.Item("KEYPOLL_STEP"));
+            Assert.Empty(slide.TimeLine.MainSequence.Effects);
+            Assert.DoesNotContain(slide.Shapes.All, s => s.Tags.Item("KEYPOLL_STEP").Length > 0);
 
             Press(Ribbon.ClearQuestion);
             Assert.Empty(_messages);
@@ -385,9 +400,9 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.False(LinkPipe.Send(QuestionSpec.StatusJson).Ok, "テストの前から受信機アプリが動いています。止めてから実行してください。");
             var show = StartShow();
             GoTo(show, question);
-            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail)); // 入っただけでは始めない
+            Assert.Equal("スペースキーで受付を始めます", Label(Ribbon.Detail)); // 入っただけでは始めない
             Assert.Empty(question.Drawn); // 編集のときの見本は、スライドショーでは消す
-            Click(show, question, "start");
+            Assert.True(Space());
             Assert.Equal("受付を始められませんでした", Label(Ribbon.Detail));
             GoTo(show, result);
             Assert.Equal("結果を出せませんでした", Label(Ribbon.Detail));
@@ -405,11 +420,9 @@ namespace Keypoll.PowerPointAddIn.Tests
 
             show = StartShow();
             GoTo(show, question);
-            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail));
-            Click(show, question, "show"); // 始める前に結果のボタンまで進んでも、何も出さない
-            Assert.Equal("この質問は、まだ受け付けていません", Label(Ribbon.Detail));
+            Assert.Equal("スペースキーで受付を始めます", Label(Ribbon.Detail));
             Assert.Empty(question.Drawn);
-            Click(show, question, "start");
+            Assert.True(Space()); // スペースは投票に使い、PowerPoint には渡さない
             Assert.StartsWith("受付中　0 / ", Label(Ribbon.Detail));
             Assert.Empty(question.Drawn); // 受付中は棒を出さない
             var eligible = int.Parse(Label(Ribbon.Detail).Split('/')[1].Replace("台", "").Trim(), CultureInfo.InvariantCulture);
@@ -418,16 +431,13 @@ namespace Keypoll.PowerPointAddIn.Tests
             // 練習モードの架空の投票が、0.4 秒ごとの集計で増えていく
             PollUntil(() => Responded(Label(Ribbon.Detail)) >= 10, "回答数が増えませんでした");
 
-            // もう一度ボタンを押すと締め切る。結果はまだ出さない
-            Click(show, question, "start"); // 戻って進め直しても、受付をやり直さない
-            Click(show, question, "close");
+            // もう一度スペースを押すと締め切る。結果はまだ出さない
+            Assert.True(Space());
             Assert.StartsWith("締め切りました　", Label(Ribbon.Detail));
             Assert.Empty(question.Drawn);
             Assert.False(LinkPipe.Send(QuestionSpec.TallyJson).IsOpen);
-            Click(show, question, "close"); // 戻って進め直しても、何も変わらない
-            Assert.Empty(question.Drawn);
             // さらにもう一度押すと、質問スライドの答えの下に結果が出る
-            Click(show, question, "show");
+            Assert.True(Space());
             Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
             var responded = Responded(Label(Ribbon.Detail));
             Assert.True(responded >= 10);
@@ -440,9 +450,9 @@ namespace Keypoll.PowerPointAddIn.Tests
                 question.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).ToArray());
             var most = Array.IndexOf(closed.ChoiceCounts, closed.ChoiceCounts.Max());
             Assert.All(placed, b => Assert.True(b.Width <= placed[most].Width + 0.01f)); // いちばん多い答えがいちばん長い
-            // 締め切ったあとに「開始」の段取りがもう一度来ても、結果を消さない
-            Click(show, question, "start");
-            Assert.Equal("締切済みです。やり直すときは「受付開始」を押してください", Label(Ribbon.Detail));
+            // 結果を出したあとのスペースは、投票に使わない（PowerPoint のいつもの動きになる）。結果は消さない
+            Assert.False(Space());
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
             Assert.Equal(4, question.Drawn.Count(s => s.Kind == "text"));
             Assert.False(LinkPipe.Send(QuestionSpec.TallyJson).IsOpen);
 
@@ -496,8 +506,6 @@ namespace Keypoll.PowerPointAddIn.Tests
             Select(number);
             _addIn.OnDropDown(new FakeControl(Ribbon.Kind), "", (int)SpecKind.Number);
             Press(Ribbon.MakeQuestion);
-            // 結果を質問スライドに出さない種類は、開始と締切の2回
-            Assert.Equal(new[] { "start", "close" }, number.TimeLine.MainSequence.Effects.Select(e => e.Shape.Tags.Item("KEYPOLL_STEP")).ToArray());
             Press(Ribbon.AddResult);
             var numberResult = _presentation.Slides.Item(number.SlideIndex + 1);
             Press(Ribbon.Open);
@@ -572,7 +580,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Equal("5", single.Tags.Item("KEYPOLL_CHOICES"));
             Assert.Equal("1", single.Tags.Item("KEYPOLL_CORRECT"));
             Assert.Equal("0", single.Tags.Item("KEYPOLL_TIME")); // 旧ソフトでタイマーを使わない設定
-            Assert.Equal("1", single.Tags.Item("KEYPOLL_STEP"));
+            Assert.Equal("key", single.Tags.Item("KEYPOLL_STEP"));
             Assert.Equal("1", single.Tags.Item("ANSWERTYPE")); // 旧ソフトのタグは残す
             // 旧ソフトの図形は、消さずに隠す。利用者の図形には触らない
             Assert.Contains(chart, single.Shapes.All);
@@ -609,6 +617,42 @@ namespace Keypoll.PowerPointAddIn.Tests
         }
 
         [Fact]
+        public void 前のバージョンの目印つきの質問スライドは_送りのボタンで進む()
+        {
+            StartReceiver();
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            MakeOldStyle(question);
+
+            var show = StartShow();
+            GoTo(show, question);
+            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail));
+            // スペースは取らない。PowerPoint がアニメーションを進め、その出来事で動く
+            Assert.False(Space());
+            Assert.Equal("ボタンで受付を始めます", Label(Ribbon.Detail));
+            Click(show, question, "show"); // 始める前に結果の段取りまで進んでも、何も出さない
+            Assert.Equal("この質問は、まだ受け付けていません", Label(Ribbon.Detail));
+            Click(show, question, "start");
+            Assert.StartsWith("受付中　0 / ", Label(Ribbon.Detail));
+            PollUntil(() => Responded(Label(Ribbon.Detail)) >= 5, "回答数が増えませんでした");
+            Click(show, question, "start"); // 戻って進め直しても、受付をやり直さない
+            Assert.False(Space());
+            Click(show, question, "close");
+            Assert.StartsWith("締め切りました　", Label(Ribbon.Detail));
+            Assert.Empty(question.Drawn);
+            Click(show, question, "show");
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+            Assert.Equal(4, question.Drawn.Count(s => s.Kind == "text"));
+            Click(show, question, "start"); // 締め切ったあとに「開始」がもう一度来ても、結果を消さない
+            Assert.Equal("締切済みです。やり直すときは「受付開始」を押してください", Label(Ribbon.Detail));
+            Assert.Equal(4, question.Drawn.Count(s => s.Kind == "text"));
+            EndShow();
+        }
+
+        [Fact]
         public void 途中から替わったPCは_済んだ質問の結果を出し_受付をやり直さない()
         {
             StartReceiver();
@@ -620,9 +664,10 @@ namespace Keypoll.PowerPointAddIn.Tests
             var id = question.Tags.Item("KEYPOLL_ID");
             var show = StartShow();
             GoTo(show, question);
-            Click(show, question, "start");
+            Assert.True(Space());
             PollUntil(() => Responded(Label(Ribbon.Detail)) >= 5, "回答数が増えませんでした");
-            Click(show, question, "show");
+            Assert.True(Space());
+            Assert.True(Space());
             var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
             Assert.False(closed.IsOpen);
             var expected = closed.ChoiceCounts.Select(c => BarLayout.Percent(c, closed.Responded)).ToArray();
@@ -659,9 +704,9 @@ namespace Keypoll.PowerPointAddIn.Tests
                 Assert.StartsWith("結果を出しました　", OtherDetail());
                 Assert.Equal(expected, Percents());
 
-                // 送りのボタンを押しても、受付をやり直さない
-                other.HandleSlideShowNextClick(otherShow, otherQuestion.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == "start"));
-                Assert.Equal("締切済みです。やり直すときは「受付開始」を押してください", OtherDetail());
+                // スペースを押しても、受付をやり直さない（結果はもう出ているので、PowerPoint に渡す）
+                Assert.False(other.HandleSpaceKey());
+                Assert.StartsWith("結果を出しました　", OtherDetail());
                 var after = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
                 Assert.False(after.IsOpen);
                 Assert.Equal(closed.Responded, after.Responded);
@@ -734,7 +779,7 @@ namespace Keypoll.PowerPointAddIn.Tests
 
             var show = StartShow();
             GoTo(show, question);
-            Click(show, question, "start");
+            Assert.True(Space());
             Assert.StartsWith("受付中　残り ", Label(Ribbon.Detail));
             var timer = Assert.Single(question.Drawn, s => s.Tags.Item("KEYPOLL_TIMER") == "1");
             Assert.StartsWith("残り ", timer.TextFrame.TextRange.Text);
@@ -750,7 +795,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.False(closed.IsOpen);
             Assert.True(closed.Responded > 0, "練習モードの投票が1つも入りませんでした。");
 
-            Click(show, question, "show");
+            Assert.True(Space()); // 時間切れで締切済みなので、次のスペースで結果が出る
             Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
             Assert.EndsWith("　正解 " + closed.CorrectCount + " 台", Label(Ribbon.Detail));
             Assert.DoesNotContain(question.Drawn, s => s.Tags.Item("KEYPOLL_TIMER") == "1");
@@ -829,8 +874,6 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Empty(backupMessages);
             Assert.Equal(question.Tags.Item("KEYPOLL_ID"), backupQuestion.Tags.Item("KEYPOLL_ID"));
             string BackupDetail() => backupAddIn.GetLabel(new FakeControl(Ribbon.Detail));
-            void BackupClick(FakeWindow window, string step) =>
-                backupAddIn.HandleSlideShowNextClick(window, backupQuestion.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == step));
             string[] Percents(FakeSlide slide) =>
                 slide.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.EndsWith("%", StringComparison.Ordinal)).ToArray();
 
@@ -843,7 +886,7 @@ namespace Keypoll.PowerPointAddIn.Tests
                 backupAddIn.HandleSlideShowBegin(backupShow);
                 backupShow.View.Current = backupQuestion;
                 backupAddIn.HandleSlideShowNextSlide(backupShow);
-                BackupClick(backupShow, "start");
+                Assert.True(backupAddIn.HandleSpaceKey());
                 Assert.Equal("バックアップ：メイン PC の受付開始を待っています", BackupDetail());
                 Assert.False(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).Ok); // サーバーでは何も始まっていない
                 // バックアップからは、タブのボタンでも始められない
@@ -855,7 +898,7 @@ namespace Keypoll.PowerPointAddIn.Tests
                 LinkPipe.Settings = main;
                 var show = StartShow();
                 GoTo(show, question);
-                Click(show, question, "start");
+                Assert.True(Space());
                 Assert.StartsWith("受付中　0 / ", Label(Ribbon.Detail));
                 PollUntil(() => Responded(Label(Ribbon.Detail)) >= 10, "回答数が増えませんでした");
 
@@ -868,17 +911,17 @@ namespace Keypoll.PowerPointAddIn.Tests
                 Assert.True(Responded(BackupDetail()) >= 10);
 
                 // --- バックアップが先に「締切」「結果」まで進めても、メインの受付は閉じない。今ある分の結果を出す ---
-                BackupClick(backupShow, "close");
+                Assert.True(backupAddIn.HandleSpaceKey()); // 締切にあたる1回。バックアップは締め切らず、数えるだけ
                 Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).IsOpen);
                 Assert.Empty(Percents(backupQuestion));
-                BackupClick(backupShow, "show");
+                Assert.True(backupAddIn.HandleSpaceKey());
                 Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).IsOpen);
                 Assert.Equal(4, Percents(backupQuestion).Length);
 
                 // --- メインが締め切って、結果を出す ---
                 LinkPipe.Settings = main;
-                Click(show, question, "close");
-                Click(show, question, "show");
+                Assert.True(Space());
+                Assert.True(Space());
                 Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
                 var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID")));
                 Assert.False(closed.IsOpen);

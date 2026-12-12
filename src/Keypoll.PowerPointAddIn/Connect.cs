@@ -192,6 +192,12 @@ namespace Keypoll.PowerPointAddIn
         private Action _followRedraw;
 
         private bool _showRunning;
+        private object _showWindow;
+        private KeyHook _keyHook;
+        /// <summary>このスライドショーで、もう結果を出した質問。出したあとのスペースは PowerPoint に渡す。</summary>
+        private readonly HashSet<string> _shown = new HashSet<string>();
+        /// <summary>バックアップ（見るだけ）で、締切にあたるスペースをもう受け取った質問。メイン PC と押す回数をそろえるための物。</summary>
+        private string _watchClosePressed;
         private CountBox _box;
         private string _boxText;
 
@@ -209,6 +215,7 @@ namespace Keypoll.PowerPointAddIn
                 container.FindConnectionPoint(ref id, out _eventPoint);
                 _eventPoint.Advise(_sink, out _eventCookie);
             }, false);
+            Guard(() => _keyHook = new KeyHook(HandleSpaceKey, AddInLog.Write), false);
         }
 
         /// <summary>PowerPoint 本体を覚える。出来事の受け取りは別に始める（テストでは、出来事を直接呼ぶ）。</summary>
@@ -243,6 +250,11 @@ namespace Keypoll.PowerPointAddIn
 
         private void Shutdown()
         {
+            if (_keyHook != null)
+            {
+                _keyHook.Dispose();
+                _keyHook = null;
+            }
             if (_timer != null)
             {
                 _timer.Stop();
@@ -483,7 +495,7 @@ namespace Keypoll.PowerPointAddIn
             if (id.Length == 0) id = Guid.NewGuid().ToString("N");
             var spec = QuestionSpec.Create(id, _kind, _choices, _correct, _timeLimit);
             WriteSpec(slide, spec);
-            EnsureSteps(slide, spec);
+            EnsureSteps(slide);
             if (Tag(slide, QuestionSpec.TagStyle).Length == 0)
                 SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
             ShowSlideInfo(slide);
@@ -517,6 +529,7 @@ namespace Keypoll.PowerPointAddIn
                 if (legacy == null) continue;
                 if (Tag(slide, QuestionSpec.TagId).Length > 0)
                 {
+                    EnsureSteps(slide); // 前のバージョンで取り込んだスライドも、スペースキーで進む形にそろえる
                     already++;
                     continue;
                 }
@@ -530,7 +543,7 @@ namespace Keypoll.PowerPointAddIn
                     continue;
                 }
                 WriteSpec(slide, spec);
-                EnsureSteps(slide, spec);
+                EnsureSteps(slide);
                 SetTag(slide, QuestionSpec.TagStyle, _style.ToString(CultureInfo.InvariantCulture));
                 HideLegacyShapes(slide);
                 ClearDrawn(slide);
@@ -620,44 +633,20 @@ namespace Keypoll.PowerPointAddIn
         }
 
         /// <summary>
-        /// スライドショーで「ボタンで受付開始、もう一度で締切、もう一度で結果表示」になるよう、クリックで進む段取りを入れる
-        /// （旧ソフトと同じ3回。結果を質問スライドに出さない数字入力と出席確認は、開始と締切の2回）。
-        /// 見えない目印の図形にアニメーションを付けておき、PowerPoint がそれを進めたときの出来事で動く。
+        /// スライドショーで、スペースキーで「受付開始 → 締切 → 結果表示」と進む質問にする（旧ソフトと同じ）。
+        /// 前のバージョンが入れた、クリックで進む段取りの目印（見えない図形とそのアニメーション）は片づける。
+        /// 目印が残っていると、スライドを送るキーでも投票が進んでしまう。図形を消すと、付けたアニメーションも消える。
         /// </summary>
-        private static void EnsureSteps(object slide, QuestionSpec spec)
+        private static void EnsureSteps(object slide)
         {
             dynamic s = slide;
-            var wanted = spec.HasChoices
-                ? new[] { QuestionSpec.StepStart, QuestionSpec.StepClose, QuestionSpec.StepShow }
-                : new[] { QuestionSpec.StepStart, QuestionSpec.StepClose };
-            var has = new List<string>();
             dynamic shapes = s.Shapes;
-            for (var i = 1; i <= (int)shapes.Count; i++)
-            {
-                var step = (string)shapes.Item(i).Tags.Item(QuestionSpec.TagStep) ?? "";
-                if (step.Length > 0) has.Add(step);
-            }
-            if (has.Count == wanted.Length && Array.TrueForAll(wanted, has.Contains))
-            {
-                SetTag(slide, QuestionSpec.TagStep, "1");
-                return;
-            }
-            // 段取りの数が違う（前のバージョンで作った、質問の種類を変えた）ときは、順番が狂わないように作り直す。
-            // 図形を消すと、付けたアニメーションも消える
             for (var i = (int)shapes.Count; i >= 1; i--)
             {
                 dynamic old = shapes.Item(i);
                 if (((string)old.Tags.Item(QuestionSpec.TagStep) ?? "").Length > 0) old.Delete();
             }
-            foreach (var step in wanted)
-            {
-                dynamic mark = shapes.AddShape(MsoShapeRectangle, 0f, 0f, 1f, 1f);
-                mark.Fill.Visible = MsoFalse;
-                mark.Line.Visible = MsoFalse;
-                mark.Tags.Add(QuestionSpec.TagStep, step);
-                s.TimeLine.MainSequence.AddEffect(mark, MsoAnimEffectAppear, MsoAnimateLevelNone, MsoAnimTriggerOnPageClick);
-            }
-            SetTag(slide, QuestionSpec.TagStep, "1");
+            SetTag(slide, QuestionSpec.TagStep, QuestionSpec.StepByKey);
         }
 
         private void ClearQuestion()
@@ -828,6 +817,7 @@ namespace Keypoll.PowerPointAddIn
             }
             _activeId = spec.Id;
             _closedTallies.Remove(spec.Id);
+            _shown.Remove(spec.Id);
             ShowOpen(reply);
             if (_timer != null) _timer.Start();
             return null;
@@ -967,6 +957,7 @@ namespace Keypoll.PowerPointAddIn
             }
             _activeId = spec.Id;
             _closedTallies.Remove(spec.Id);
+            _shown.Remove(spec.Id);
             ApplyReply(reply, _generation);
             if (_timer != null) _timer.Start();
             return null;
@@ -1144,6 +1135,9 @@ namespace Keypoll.PowerPointAddIn
             Guard(() =>
             {
                 _showRunning = true;
+                _showWindow = window;
+                _shown.Clear();
+                _watchClosePressed = null;
                 PrepareBox(window);
             }, false);
         }
@@ -1168,7 +1162,75 @@ namespace Keypoll.PowerPointAddIn
         }
 
         /// <summary>
-        /// スライドショーで、クリックで進む段取りが1つ進んだ。
+        /// スライドショーでスペースキーが押された。質問スライドなら、1回目で受付を始め、2回目で締め切り、
+        /// 3回目で結果を出す（旧ソフトと同じ）。投票に使ったら true を返し、そのスペースは PowerPoint に渡さない。
+        /// 質問ではないスライド、結果を出したあと、は false（PowerPoint のいつもの動きになる）。
+        /// スライドを送るキー（右キーなど）は、ここを通らない。受付中に送ると、スライドを出るときに締め切る。
+        /// </summary>
+        internal bool HandleSpaceKey()
+        {
+            if (!_showRunning || _showWindow == null) return false;
+            var taken = false;
+            Guard(() =>
+            {
+                dynamic w = _showWindow;
+                object slide;
+                try
+                {
+                    slide = w.View.Slide;
+                }
+                catch (COMException)
+                {
+                    return; // 最後の「スライドショーの終わり」の画面
+                }
+                // 目印の図形で進む質問（バージョン 0.13.0 までに作った物）は、PowerPoint の送りに任せる
+                if (Tag(slide, QuestionSpec.TagStep) != QuestionSpec.StepByKey) return;
+                var spec = ReadSpec(slide, out var problem);
+                if (problem != null || spec == null) return;
+
+                if (_activeId == spec.Id)
+                {
+                    taken = true;
+                    if (WatchOnly)
+                    {
+                        // バックアップ（見るだけ）は締め切らない。メイン PC と同じ回数で結果まで進むように、1回ぶん数えるだけ
+                        if (spec.HasChoices && _watchClosePressed != spec.Id)
+                        {
+                            _watchClosePressed = spec.Id;
+                            return;
+                        }
+                        _watchClosePressed = null;
+                        CloseVoting(spec.Id);
+                        if (!spec.HasChoices) return;
+                        HideBox();
+                        ShowInPlace(slide, spec);
+                        return;
+                    }
+                    if (CloseVoting(spec.Id) == null && _closedTallies.TryGetValue(spec.Id, out var done))
+                        ShowBox(done.Responded.ToString(CultureInfo.InvariantCulture) + "　締切", false);
+                    else ShowBox("締め切れていません", true);
+                    return;
+                }
+                if (_shown.Contains(spec.Id)) return; // 結果を出したあと
+                if (_closedTallies.ContainsKey(spec.Id) || (!WatchOnly && LearnClosed(spec.Id)))
+                {
+                    if (!spec.HasChoices) return; // 数字入力と出席確認は、結果スライドに出す
+                    taken = true;
+                    HideBox();
+                    ShowInPlace(slide, spec);
+                    return;
+                }
+                taken = true;
+                _watchClosePressed = null;
+                KeepBarColors(slide);
+                ClearDrawn(slide);
+                StartVoting(spec, true, slide);
+            }, false);
+            return taken;
+        }
+
+        /// <summary>
+        /// スライドショーで、クリックで進む段取りが1つ進んだ（バージョン 0.13.0 までに作った質問スライド）。
         /// 質問スライドの目印なら、1つ目で受付を始め、2つ目で締め切り、3つ目で結果を出す。
         /// </summary>
         internal void HandleSlideShowNextClick(object window, object effect)
@@ -1236,6 +1298,7 @@ namespace Keypoll.PowerPointAddIn
                 SetDetail("この質問は、まだ受け付けていません");
                 return;
             }
+            _shown.Add(spec.Id);
             if (!spec.HasChoices) return; // 数字入力と出席確認は、結果スライドに出す
             KeepBarColors(slide);
             ClearDrawn(slide);
@@ -1315,6 +1378,7 @@ namespace Keypoll.PowerPointAddIn
             Guard(() =>
             {
                 _showRunning = false;
+                _showWindow = null;
                 StopFollowing();
                 try
                 {
@@ -1373,7 +1437,7 @@ namespace Keypoll.PowerPointAddIn
                 }
                 KeepBarColors(slide);
                 ClearDrawn(slide);
-                SetDetail("ボタンで受付を始めます");
+                SetDetail(Tag(slide, QuestionSpec.TagStep) == QuestionSpec.StepByKey ? "スペースキーで受付を始めます" : "ボタンで受付を始めます");
                 return;
             }
             var resultOf = Tag(slide, QuestionSpec.TagResultOf);

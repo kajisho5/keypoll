@@ -38,6 +38,8 @@ namespace Keypoll.PowerPointAddIn
         /// 段取りの目印の図形にも同じ名前で付ける（値は start か show）。
         /// </summary>
         public const string TagStep = "KEYPOLL_STEP";
+        /// <summary>スライドのタグ KEYPOLL_STEP の値：スペースキーで進める質問（バージョン 0.14.0 から）。目印の図形は無い。</summary>
+        public const string StepByKey = "key";
         public const string StepStart = "start";
         public const string StepClose = "close";
         public const string StepShow = "show";
