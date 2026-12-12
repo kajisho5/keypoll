@@ -56,7 +56,10 @@ public sealed record CaseTabVm(int Index, string Label, bool IsCurrent, bool Has
     public Brush Border => IsCurrent ? Palette.Ink : Palette.Edge;
 }
 
-public sealed record IssueVm(string Number, bool IsStop, string Word, string Detail, string Advice);
+public sealed record IssueVm(string Number, bool IsStop, string Word, string Detail, string Advice, string Name)
+{
+    public bool HasName => Name.Length > 0;
+}
 
 public sealed record OtherCaseVm(string Label, IReadOnlyList<IssueMarkVm> Marks, ICommand Select, int Index);
 
@@ -80,6 +83,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private bool _settingsOpen;
     private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "";
     private bool _practiceInput;
+    private Roster _roster = Roster.Empty;
 
     public MainViewModel(AppSettings settings, string? notice, Dispatcher dispatcher,
         IReadOnlyDictionary<int, (double Volts, int Rf)?>? practiceScenario = null)
@@ -151,6 +155,61 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string StopInput { get => _stopInput; set { _stopInput = value; Raise(); } }
     public bool PracticeInput { get => _practiceInput; set { _practiceInput = value; Raise(); Raise(nameof(RealInput)); } }
     public bool RealInput { get => !_practiceInput; set => PracticeInput = !value; }
+
+    public Roster Roster => _roster;
+    public string RosterText => _roster.Count == 0 ? "名簿なし（番号だけで表示）" : $"名簿 {_roster.Count}人";
+
+    private static string RosterPath => System.IO.Path.Combine(AppSettings.Folder, "roster.csv");
+
+    /// <summary>名簿を差し替える。</summary>
+    public void SetRoster(Roster roster)
+    {
+        _roster = roster;
+        Raise(nameof(RosterText));
+        Refresh();
+    }
+
+    /// <summary>名簿の CSV を読み込み、次回の起動用に写しを保存する。</summary>
+    public void ImportRoster(string path)
+    {
+        try
+        {
+            var (roster, problems) = Roster.Load(path);
+            if (roster is null)
+            {
+                ErrorText = "名簿を読み込めませんでした。" + string.Join(" ", problems.Take(5)) + (problems.Count > 5 ? $" ほか{problems.Count - 5}件" : "");
+                return;
+            }
+            System.IO.Directory.CreateDirectory(AppSettings.Folder);
+            System.IO.File.Copy(path, RosterPath, overwrite: true);
+            ErrorText = "";
+            SetRoster(roster);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            ErrorText = $"名簿のファイルを開けませんでした。ほかのソフトで開いていないか確かめてください。（{ex.Message}）";
+        }
+    }
+
+    /// <summary>前回読み込んだ名簿があれば読む。</summary>
+    public void LoadSavedRoster()
+    {
+        if (!System.IO.File.Exists(RosterPath)) return;
+        try
+        {
+            var (roster, _) = Roster.Load(RosterPath);
+            if (roster is null)
+            {
+                ErrorText = "保存してあった名簿が読めなかったため、名簿なしで起動しました。もう一度読み込んでください。";
+                return;
+            }
+            SetRoster(roster);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            ErrorText = $"保存してあった名簿を開けませんでした。（{ex.Message}）";
+        }
+    }
 
     /// <summary>書き出す対象（全台）。</summary>
     public IReadOnlyList<KeypadState> AllStates() => _board.AllStates();
@@ -359,7 +418,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         foreach (var s in current.Where(s => s.Verdict is Verdict.Stop or Verdict.Warn).OrderBy(s => s.Verdict == Verdict.Stop ? 0 : 1).ThenBy(s => s.KeyId))
         {
             Issues.Add(new IssueVm(s.KeyId.ToString(CultureInfo.InvariantCulture), s.Verdict == Verdict.Stop,
-                Texts.VerdictWord(s.Verdict), Texts.CauseDetail(s), Texts.Advice(s.Cause)));
+                Texts.VerdictWord(s.Verdict), Texts.CauseDetail(s), Texts.Advice(s.Cause), FormatPerson(_roster.Find(s.KeyId))));
         }
         IssuesEmptyText = Issues.Count > 0 ? ""
             : current.Any(s => s.Verdict == Verdict.Waiting) ? "応答を待っています"
@@ -404,6 +463,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         CommandManager.InvalidateRequerySuggested();
     }
+
+    private static string FormatPerson(RosterEntry? e) =>
+        e is null ? "" : e.Group.Length > 0 ? $"{e.Name}（{e.Group}）" : e.Name;
 
     private static CellVm ToCell(KeypadState s)
     {

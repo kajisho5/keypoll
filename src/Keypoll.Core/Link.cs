@@ -1,0 +1,252 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Keypoll.Core;
+
+/// <summary>パワポ用アドインから受信機アプリへの頼みごと。</summary>
+public sealed record LinkRequest
+{
+    /// <summary>status / start / close / tally のどれか。</summary>
+    public required string Type { get; init; }
+    /// <summary>start のときの質問。</summary>
+    public Question? Question { get; init; }
+}
+
+/// <summary>受信機アプリからの返事。</summary>
+public sealed record LinkResponse
+{
+    public required bool Ok { get; init; }
+    /// <summary>失敗のときの説明（そのまま画面に出せる日本語）。</summary>
+    public string? Error { get; init; }
+    public bool? DeviceConnected { get; init; }
+    public int? KeypadCount { get; init; }
+    public PollTally? Tally { get; init; }
+
+    public static LinkResponse Fail(string error) => new() { Ok = false, Error = error };
+}
+
+/// <summary>2つのソフトの間の通信の決まり。1行に JSON を1つ。</summary>
+public static class LinkProtocol
+{
+    public const string DefaultPipeName = "keypoll-link";
+    /// <summary>1通の大きさの上限（文字数）。これを超える行は受け付けない。</summary>
+    public const int MaxMessageChars = 64 * 1024;
+
+    public static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
+    /// <summary>上限つきで1行読む。相手が閉じたら null。上限を超えたら例外。</summary>
+    public static async Task<string?> ReadLineAsync(Stream stream, CancellationToken ct)
+    {
+        var bytes = new List<byte>(256);
+        var one = new byte[1];
+        while (true)
+        {
+            var read = await stream.ReadAsync(one, ct).ConfigureAwait(false);
+            if (read == 0) return bytes.Count == 0 ? null : Encoding.UTF8.GetString([.. bytes]);
+            if (one[0] == (byte)'\n') return Encoding.UTF8.GetString([.. bytes]).TrimEnd('\r');
+            bytes.Add(one[0]);
+            if (bytes.Count > MaxMessageChars * 3) throw new InvalidDataException("1通が大きすぎます。");
+        }
+    }
+
+    public static async Task WriteLineAsync(Stream stream, string json, CancellationToken ct)
+    {
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(json + "\n"), ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// 受信機アプリ側の窓口。同じ PC の同じ利用者からの接続だけを受け、
+/// 決めた種類の頼みごと以外は断る。
+/// </summary>
+public sealed class LinkServer : IAsyncDisposable
+{
+    private static readonly HashSet<string> KnownTypes = ["status", "start", "close", "tally"];
+    private readonly string _pipeName;
+    private readonly Func<LinkRequest, LinkResponse> _handler;
+    private readonly CancellationTokenSource _stop = new();
+    private Task? _loop;
+
+    public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName)
+    {
+        _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+        _pipeName = pipeName;
+    }
+
+    public void Start() => _loop ??= Task.Run(() => AcceptLoopAsync(_stop.Token));
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            try
+            {
+                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+            _ = Task.Run(() => ServeAsync(pipe, ct), ct);
+        }
+    }
+
+    private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        await using (pipe.ConfigureAwait(false))
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var line = await LinkProtocol.ReadLineAsync(pipe, ct).ConfigureAwait(false);
+                    if (line is null) return;
+                    var response = Handle(line);
+                    await LinkProtocol.WriteLineAsync(pipe, JsonSerializer.Serialize(response, LinkProtocol.Json), ct).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException)
+            {
+                // 相手が切った、大きすぎる通信が来た、止められた：この接続だけ閉じる
+            }
+        }
+    }
+
+    /// <summary>1通を検査して処理する。テストから直接呼べるよう公開している。</summary>
+    public LinkResponse Handle(string line)
+    {
+        if (line.Length > LinkProtocol.MaxMessageChars) return LinkResponse.Fail("1通が大きすぎます。");
+        LinkRequest? request;
+        try
+        {
+            request = JsonSerializer.Deserialize<LinkRequest>(line, LinkProtocol.Json);
+        }
+        catch (JsonException)
+        {
+            return LinkResponse.Fail("通信の形が正しくありません。");
+        }
+        if (request is null || !KnownTypes.Contains(request.Type)) return LinkResponse.Fail("知らない種類の頼みごとです。");
+        if (request.Type == "start")
+        {
+            if (request.Question is null) return LinkResponse.Fail("質問がありません。");
+            if (request.Question.Validate() is { } problem) return LinkResponse.Fail(problem);
+        }
+        return _handler(request);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync().ConfigureAwait(false);
+        if (_loop is not null) await _loop.ConfigureAwait(false);
+        _stop.Dispose();
+    }
+}
+
+/// <summary>アドイン側の窓口。</summary>
+public sealed class LinkClient : IAsyncDisposable
+{
+    private readonly NamedPipeClientStream _pipe;
+
+    private LinkClient(NamedPipeClientStream pipe) => _pipe = pipe;
+
+    /// <summary>受信機アプリにつなぐ。起動していなければ <see cref="TimeoutException"/>。</summary>
+    public static async Task<LinkClient> ConnectAsync(string pipeName = LinkProtocol.DefaultPipeName, int timeoutMs = 2000, CancellationToken ct = default)
+    {
+        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            await pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        return new LinkClient(pipe);
+    }
+
+    public async Task<LinkResponse> SendAsync(LinkRequest request, CancellationToken ct = default)
+    {
+        await LinkProtocol.WriteLineAsync(_pipe, JsonSerializer.Serialize(request, LinkProtocol.Json), ct).ConfigureAwait(false);
+        var line = await LinkProtocol.ReadLineAsync(_pipe, ct).ConfigureAwait(false)
+            ?? throw new IOException("受信機アプリとの接続が切れました。");
+        return JsonSerializer.Deserialize<LinkResponse>(line, LinkProtocol.Json)
+            ?? throw new InvalidDataException("受信機アプリからの返事が読めませんでした。");
+    }
+
+    public ValueTask DisposeAsync() => _pipe.DisposeAsync();
+}
+
+/// <summary>
+/// 投票の進行役。アドインからの頼みごとを受けて受付を開け閉めし、
+/// キーパッドの入力を今の受付に渡す。やり直しは新しい回として残す。
+/// </summary>
+public sealed class PollHost
+{
+    private readonly object _gate = new();
+    private readonly Func<int> _keypadCount;
+    private readonly Func<bool> _deviceConnected;
+    private readonly Func<DateTimeOffset> _now;
+    private readonly List<PollRound> _history = [];
+    private PollRound? _current;
+
+    public PollHost(Func<int> keypadCount, Func<bool> deviceConnected, Func<DateTimeOffset>? now = null)
+    {
+        _keypadCount = keypadCount;
+        _deviceConnected = deviceConnected;
+        _now = now ?? (() => DateTimeOffset.Now);
+    }
+
+    /// <summary>これまでの受付のすべて（古い順）。</summary>
+    public IReadOnlyList<PollRound> History()
+    {
+        lock (_gate) { return [.. _history]; }
+    }
+
+    public AcceptResult Submit(KeyPress press)
+    {
+        PollRound? round;
+        lock (_gate) { round = _current; }
+        return round?.Accept(press) ?? AcceptResult.RejectedClosed;
+    }
+
+    public LinkResponse Handle(LinkRequest request)
+    {
+        lock (_gate)
+        {
+            switch (request.Type)
+            {
+                case "status":
+                    return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = _current?.Tally() };
+                case "start":
+                    if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
+                    _current?.Close(_now());
+                    var question = request.Question!;
+                    var round = _history.Count(r => r.Question.Id == question.Id) + 1;
+                    _current = new PollRound(question, round, _keypadCount());
+                    _current.Open(_now());
+                    _history.Add(_current);
+                    return new LinkResponse { Ok = true, Tally = _current.Tally() };
+                case "close":
+                    if (_current is null) return LinkResponse.Fail("受付中の質問がありません。");
+                    _current.Close(_now());
+                    return new LinkResponse { Ok = true, Tally = _current.Tally() };
+                case "tally":
+                    return _current is null ? LinkResponse.Fail("まだ質問を始めていません。") : new LinkResponse { Ok = true, Tally = _current.Tally() };
+                default:
+                    return LinkResponse.Fail("知らない種類の頼みごとです。");
+            }
+        }
+    }
+}

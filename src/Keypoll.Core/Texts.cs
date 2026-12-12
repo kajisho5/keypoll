@@ -52,15 +52,19 @@ public static class Texts
 /// <summary>チェック結果の CSV 書き出し。</summary>
 public static class CsvExport
 {
-    public static string Build(IEnumerable<KeypadState> states)
+    public static string Build(IEnumerable<KeypadState> states, Roster? roster = null)
     {
         ArgumentNullException.ThrowIfNull(states);
+        roster ??= Roster.Empty;
         var sb = new StringBuilder();
-        sb.Append("番号,ケース,判定,原因,電池(V),電波,受信時刻\r\n");
+        sb.Append("番号,名前,所属,ケース,判定,原因,電池(V),電波,受信時刻\r\n");
         foreach (var s in states)
         {
             var caseFrom = (s.KeyId - 1) / CheckBoard.CaseSize * CheckBoard.CaseSize + 1;
+            var person = roster.Find(s.KeyId);
             sb.Append(s.KeyId.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(Escape(person?.Name ?? "")).Append(',')
+              .Append(Escape(person?.Group ?? "")).Append(',')
               .Append(caseFrom).Append('-').Append(caseFrom + CheckBoard.CaseSize - 1).Append(',')
               .Append(Texts.VerdictWord(s.Verdict)).Append(',')
               .Append(Texts.CauseShort(s.Cause)).Append(',')
@@ -72,9 +76,19 @@ public static class CsvExport
         return sb.ToString();
     }
 
-    /// <summary>Excel でそのまま開けるよう、BOM つき UTF-8 で書く。</summary>
-    public static void Write(string path, IEnumerable<KeypadState> states)
+    /// <summary>
+    /// 欄を CSV 用に整える。カンマ・引用符・改行があれば引用符で囲む。
+    /// 表計算ソフトが式として実行しないよう、式の始まりの記号には前に ' を付ける。
+    /// </summary>
+    private static string Escape(string value)
     {
-        File.WriteAllText(path, Build(states), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        if (value.Length > 0 && value[0] is '=' or '+' or '-' or '@') value = "'" + value;
+        return value.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
+    }
+
+    /// <summary>Excel でそのまま開けるよう、BOM つき UTF-8 で書く。</summary>
+    public static void Write(string path, IEnumerable<KeypadState> states, Roster? roster = null)
+    {
+        File.WriteAllText(path, Build(states, roster), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 }

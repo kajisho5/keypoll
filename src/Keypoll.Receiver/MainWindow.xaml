@@ -344,6 +344,8 @@
                                                     <TextBlock Text="{Binding Word}" FontWeight="Bold" Margin="6,0,12,0" />
                                                     <TextBlock Text="{Binding Detail}" />
                                                 </StackPanel>
+                                                <TextBlock Text="{Binding Name}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           Visibility="{Binding HasName, Converter={StaticResource Show}}" />
                                                 <TextBlock Text="{Binding Advice}" Foreground="{StaticResource Sub}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </Grid>
@@ -398,7 +400,9 @@
         <!-- 下の操作列 -->
         <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="16,14,16,18">
             <Button Style="{StaticResource Key}" Content="このケースを再チェック" Command="{Binding RecheckCaseCommand}" Margin="0,0,6,0" />
-            <Button Style="{StaticResource Key}" Content="結果を書き出す" Click="Export_Click" IsEnabled="{Binding CanExport}" />
+            <Button Style="{StaticResource Key}" Content="結果を書き出す" Click="Export_Click" IsEnabled="{Binding CanExport}" Margin="0,0,6,0" />
+            <Button Style="{StaticResource Key}" Content="名簿を読み込む" Click="ImportRoster_Click" Margin="0,0,12,0" />
+            <TextBlock Text="{Binding RosterText}" Foreground="{StaticResource Sub}" VerticalAlignment="Center" />
         </StackPanel>
     </Grid>
 </Window>

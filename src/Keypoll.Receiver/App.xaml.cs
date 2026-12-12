@@ -22,7 +22,9 @@ public partial class App : Application
         }
 
         var (settings, notice) = AppSettings.Load();
-        var window = new MainWindow(new MainViewModel(settings, notice, Dispatcher));
+        var mainVm = new MainViewModel(settings, notice, Dispatcher);
+        mainVm.LoadSavedRoster();
+        var window = new MainWindow(mainVm);
         MainWindow = window;
         window.Show();
     }
@@ -60,6 +62,15 @@ public partial class App : Application
         var overrides = scenario == "normal" ? new Dictionary<int, (double, int)?>() : SimulatedDevice.SampleIssues;
         var settings = new AppSettings { KeypadCount = count, Practice = true };
         var vm = new MainViewModel(settings, null, Dispatcher, overrides);
+        if (scenario == "alert")
+        {
+            // 架空の名前。名簿があるときの見え方を確かめる
+            vm.SetRoster(new Roster([
+                new RosterEntry(12, "架空 太郎", "営業部"),
+                new RosterEntry(81, "見本 次郎", ""),
+                new RosterEntry(37, "試験 花子", "総務部 企画課 イベント運営担当"),
+            ]));
+        }
         var window = new MainWindow(vm) { Width = 1296, Height = 940, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0 };
         MainWindow = window;
         window.ContentRendered += (_, _) =>

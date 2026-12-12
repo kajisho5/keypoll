@@ -183,9 +183,9 @@ public class CsvExportTests
         };
         var csv = CsvExport.Build(states);
         Assert.Equal(
-            "番号,ケース,判定,原因,電池(V),電波,受信時刻\r\n" +
-            "101,101-200,注意,電池 少,2.18,64,2026-12-12 13:42:05\r\n" +
-            "102,101-200,使えない,応答なし,,,\r\n", csv);
+            "番号,名前,所属,ケース,判定,原因,電池(V),電波,受信時刻\r\n" +
+            "101,,,101-200,注意,電池 少,2.18,64,2026-12-12 13:42:05\r\n" +
+            "102,,,101-200,使えない,応答なし,,,\r\n", csv);
     }
 
     [Fact]
@@ -202,5 +202,65 @@ public class CsvExportTests
         {
             File.Delete(path);
         }
+    }
+}
+
+public class RosterTests
+{
+    [Fact]
+    public void 見出しつきの名簿を読める()
+    {
+        var (roster, problems) = Roster.Parse("\uFEFF番号,名前,所属\r\n1,架空 太郎,営業部\r\n2,\"試験, 花子\",\r\n\r\n10,見本 次郎\r\n");
+        Assert.Empty(problems);
+        Assert.Equal(3, roster!.Count);
+        Assert.Equal(new RosterEntry(1, "架空 太郎", "営業部"), roster.Find(1));
+        Assert.Equal("試験, 花子", roster.Find(2)!.Name);
+        Assert.Equal("", roster.Find(10)!.Group);
+        Assert.Null(roster.Find(3));
+    }
+
+    [Fact]
+    public void 問題のある行は行番号つきで知らせて全体を断る()
+    {
+        var (roster, problems) = Roster.Parse("番号,名前\n1,架空 太郎\n1,見本 次郎\nx,試験 花子\n1001,範囲 外\n5,\n");
+        Assert.Null(roster);
+        Assert.Equal(4, problems.Count);
+        Assert.Contains("3行目", problems[0]);
+        Assert.Contains("4行目", problems[1]);
+        Assert.Contains("5行目", problems[2]);
+        Assert.Contains("6行目", problems[3]);
+    }
+
+    [Fact]
+    public void 空の名簿は断る()
+    {
+        Assert.Null(Roster.Parse("番号,名前\n").Roster);
+        Assert.Null(Roster.Parse("").Roster);
+    }
+
+    [Fact]
+    public void ShiftJISのファイルも読める()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var path = Path.Combine(Path.GetTempPath(), $"keypoll-{Guid.NewGuid():N}.csv");
+        try
+        {
+            File.WriteAllBytes(path, System.Text.Encoding.GetEncoding(932).GetBytes("番号,名前\r\n1,架空 太郎\r\n"));
+            var (roster, problems) = Roster.Load(path);
+            Assert.Empty(problems);
+            Assert.Equal("架空 太郎", roster!.Find(1)!.Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void 書き出しは名前を入れ式になる文字を無害にする()
+    {
+        var roster = new Roster([new RosterEntry(1, "=SUM(A1)", "営業,一課")]);
+        var csv = CsvExport.Build([new KeypadState(1, Verdict.Ok, Cause.None, null)], roster);
+        Assert.Contains("1,'=SUM(A1),\"営業,一課\",1-100,問題なし", csv);
     }
 }
