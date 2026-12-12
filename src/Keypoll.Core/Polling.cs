@@ -91,6 +91,8 @@ public sealed record PollTally
     public double? Average { get; init; }
     public double? Min { get; init; }
     public double? Max { get; init; }
+    /// <summary>制限時間つきの受付の、残りの秒数（切り上げ）。制限時間が無いとき、締め切ったあとは null。</summary>
+    public int? SecondsLeft { get; init; }
 }
 
 /// <summary>

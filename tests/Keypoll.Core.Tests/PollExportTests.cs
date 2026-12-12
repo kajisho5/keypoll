@@ -117,3 +117,58 @@ public class PollExportTests
         Assert.False(server.Handle("{\"type\":\"start\",\"question\":{\"id\":\"" + new string('a', 101) + "\",\"kind\":\"attendance\"}}").Ok);
     }
 }
+
+public class PollHostTimingTests
+{
+    private static readonly Question Timed = new() { Id = "t1", Kind = QuestionKind.SingleChoice, ChoiceCount = 3, TimeLimitSeconds = 10 };
+
+    [Fact]
+    public void 制限時間を過ぎると_入力を受け付けず_次の頼みごとで締め切る()
+    {
+        var now = new DateTimeOffset(2026, 12, 12, 13, 0, 0, TimeSpan.FromHours(9));
+        var stops = 0;
+        var changes = new List<string>();
+        var host = new PollHost(() => 10, () => true, () => now, stopVoting: () => stops++);
+        host.RoundChanged += r => changes.Add(r.IsOpen ? "開始" : "締切");
+
+        Assert.Equal(10, host.Handle(new LinkRequest { Type = "start", Question = Timed }).Tally!.SecondsLeft);
+        now = now.AddMilliseconds(3200);
+        Assert.Equal(AcceptResult.Accepted, host.Submit(new KeyPress(1, "2", now)));
+        Assert.Equal(7, host.Handle(new LinkRequest { Type = "status" }).Tally!.SecondsLeft); // 残り 6.8 秒は「7」
+        now = now.AddMilliseconds(6800);
+        Assert.Equal(AcceptResult.RejectedClosed, host.Submit(new KeyPress(2, "1", now))); // ちょうど時間：受け付けない
+        Assert.Equal(0, stops);
+
+        var status = host.Handle(new LinkRequest { Type = "status" });
+        Assert.False(status.Tally!.IsOpen);
+        Assert.Null(status.Tally.SecondsLeft);
+        Assert.Equal(1, status.Tally.Responded);
+        Assert.Equal(1, stops); // 機器にも止めさせた
+        Assert.Equal(["開始", "締切"], changes);
+        Assert.Equal(now, host.History()[0].ClosedAt); // 締切の時刻は、時間どおり
+
+        // 時間切れのあとの締切は、失敗にしない。機器を二度は止めない
+        Assert.True(host.Handle(new LinkRequest { Type = "close", QuestionId = "t1" }).Ok);
+        Assert.Equal(1, stops);
+        // 制限時間の無い質問には、残りの秒数を付けない
+        Assert.Null(host.Handle(new LinkRequest { Type = "start", Question = Timed with { Id = "t2", TimeLimitSeconds = null } }).Tally!.SecondsLeft);
+    }
+
+    [Fact]
+    public void 機器への指図の最中に入力が届いても_固まらない()
+    {
+        // 実機では、機器への指図は画面のスレッドに回して待つ。その間に、同じスレッドからキーパッドの入力が届く。
+        PollHost? host = null;
+        var pressedDuringStop = AcceptResult.RejectedClosed;
+        host = new PollHost(() => 10, () => true, stopVoting: () =>
+        {
+            var other = Task.Run(() => host!.Submit(new KeyPress(3, "1", DateTimeOffset.Now)));
+            Assert.True(other.Wait(TimeSpan.FromSeconds(5)), "締切の処理の間、入力の受け取りが待たされたままになりました。");
+            pressedDuringStop = other.Result;
+        });
+        host.Handle(new LinkRequest { Type = "start", Question = Timed with { TimeLimitSeconds = null } });
+        var closed = host.Handle(new LinkRequest { Type = "close" });
+        Assert.Equal(AcceptResult.Accepted, pressedDuringStop); // 機器を止め終わるまでに届いた分は数える
+        Assert.Equal(1, closed.Tally!.Responded);
+    }
+}
