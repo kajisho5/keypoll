@@ -23,6 +23,15 @@ public interface IKeypadDevice : IDisposable
 
     /// <summary>キーパッドの状態の受け取りを止める。</summary>
     void StopMonitoring();
+
+    /// <summary>投票の入力が届いた。別スレッドから呼ばれることがある。</summary>
+    event Action<KeyPress>? KeyPressed;
+
+    /// <summary>投票の入力の受け取りを始める。できないときは <see cref="DeviceException"/> を投げる。</summary>
+    void StartVoting(Question question);
+
+    /// <summary>投票の入力の受け取りを止める。</summary>
+    void StopVoting();
 }
 
 /// <summary>機器まわりの失敗。メッセージは画面にそのまま出せる日本語にする。</summary>
@@ -79,7 +88,66 @@ public sealed class SimulatedDevice : IKeypadDevice
             [977] = (1.88, 55),
         };
 
+    public event Action<KeyPress>? KeyPressed;
+    private Timer? _voteTimer;
+    private int _voteNext = 1;
+    private Question? _voteQuestion;
+
     public void Connect() => ConnectionChanged?.Invoke(true, "練習モード");
+
+    /// <summary>架空の投票を、数台ずつ少しずつ返す。</summary>
+    public void StartVoting(Question question)
+    {
+        lock (_gate)
+        {
+            _voteQuestion = question;
+            _voteNext = 1;
+            _voteTimer?.Dispose();
+            _voteTimer = new Timer(_ => EmitVotes(), null, TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(250));
+        }
+    }
+
+    public void StopVoting()
+    {
+        lock (_gate)
+        {
+            _voteTimer?.Dispose();
+            _voteTimer = null;
+        }
+    }
+
+    /// <summary>番号から決まる架空の回答。毎回同じ結果になる。</summary>
+    public static string SampleAnswer(Question q, int id)
+    {
+        // 選択肢の番号をキーパッドのボタンに直す（10番目の選択肢は「0」のボタン）
+        static string Button(int choice) => (choice == 10 ? 0 : choice).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return q.Kind switch
+        {
+            QuestionKind.SingleChoice => Button((id * 7 + id / 3) % q.ChoiceCount + 1),
+            QuestionKind.MultiChoice => Button(id % q.ChoiceCount + 1),
+            QuestionKind.Number => (20 + id * 13 % 50).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => "1",
+        };
+    }
+
+    private void EmitVotes()
+    {
+        Question q;
+        int from, to;
+        lock (_gate)
+        {
+            if (_voteTimer is null || _voteQuestion is null || _voteNext > _keypadCount) return;
+            q = _voteQuestion;
+            from = _voteNext;
+            to = Math.Min(_voteNext + Math.Max(1, _keypadCount / 20) - 1, _keypadCount);
+            _voteNext = to + 1;
+        }
+        for (var id = from; id <= to; id++)
+        {
+            if (_overrides.TryGetValue(id, out var o) && o is null) continue; // 応答しない台は投票もしない
+            KeyPressed?.Invoke(new KeyPress(id, SampleAnswer(q, id), DateTimeOffset.Now));
+        }
+    }
 
     public void StartMonitoring()
     {
@@ -139,5 +207,9 @@ public sealed class SimulatedDevice : IKeypadDevice
         ReadingReceived?.Invoke(new KeypadReading(id, Math.Round(volts, 2), rf, DateTimeOffset.Now));
     }
 
-    public void Dispose() => StopMonitoring();
+    public void Dispose()
+    {
+        StopMonitoring();
+        StopVoting();
+    }
 }

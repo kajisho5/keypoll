@@ -84,6 +84,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "";
     private bool _practiceInput;
     private Roster _roster = Roster.Empty;
+    private readonly PollHost _pollHost;
+    private readonly LinkServer _linkServer;
 
     public MainViewModel(AppSettings settings, string? notice, Dispatcher dispatcher,
         IReadOnlyDictionary<int, (double Volts, int Rf)?>? practiceScenario = null)
@@ -91,7 +93,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _dispatcher = dispatcher;
         _settings = settings;
         _practiceScenario = practiceScenario;
+        // パワポ用アドインからの頼みごとを受ける窓口。機器は設定で入れ替わるので、その時点の機器に渡す
+        _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
+            startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting());
         (_board, _device) = Build(settings);
+        _linkServer = new LinkServer(_pollHost.Handle);
+        _linkServer.Start();
         ErrorText = notice ?? "";
         StartOrEndCheckCommand = new RelayCommand(_ => { if (_board.IsChecking) EndCheck(); else StartCheck(); });
         RecheckCaseCommand = new RelayCommand(_ => RecheckCase(), () => _lastCheck is not null || _board.IsChecking);
@@ -256,6 +263,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
             : new SunVoteDevice(s.BaseId, _log, s.VendorFolder);
         device.ReadingReceived += _queue.Enqueue;
+        device.KeyPressed += press => _pollHost.Submit(press);
         device.ConnectionChanged += (ok, detail) => _dispatcher.BeginInvoke(() => OnConnectionChanged(ok, detail));
         var thresholds = new Thresholds
         {
@@ -531,6 +539,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         _timer.Stop();
+        _linkServer.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         _device.Dispose();
     }
 }

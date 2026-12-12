@@ -201,11 +201,19 @@ public sealed class PollHost
     private readonly List<PollRound> _history = [];
     private PollRound? _current;
 
-    public PollHost(Func<int> keypadCount, Func<bool> deviceConnected, Func<DateTimeOffset>? now = null)
+    private readonly Action<Question>? _startVoting;
+    private readonly Action? _stopVoting;
+
+    /// <param name="startVoting">機器に投票の受け取りを始めさせる。できないときは <see cref="DeviceException"/> を投げる。</param>
+    /// <param name="stopVoting">機器に投票の受け取りを止めさせる。</param>
+    public PollHost(Func<int> keypadCount, Func<bool> deviceConnected, Func<DateTimeOffset>? now = null,
+        Action<Question>? startVoting = null, Action? stopVoting = null)
     {
         _keypadCount = keypadCount;
         _deviceConnected = deviceConnected;
         _now = now ?? (() => DateTimeOffset.Now);
+        _startVoting = startVoting;
+        _stopVoting = stopVoting;
     }
 
     /// <summary>これまでの受付のすべて（古い順）。</summary>
@@ -231,8 +239,16 @@ public sealed class PollHost
                     return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = _current?.Tally() };
                 case "start":
                     if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
-                    _current?.Close(_now());
                     var question = request.Question!;
+                    try
+                    {
+                        _startVoting?.Invoke(question);
+                    }
+                    catch (DeviceException ex)
+                    {
+                        return LinkResponse.Fail(ex.Message);
+                    }
+                    _current?.Close(_now());
                     var round = _history.Count(r => r.Question.Id == question.Id) + 1;
                     _current = new PollRound(question, round, _keypadCount());
                     _current.Open(_now());
@@ -240,6 +256,7 @@ public sealed class PollHost
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "close":
                     if (_current is null) return LinkResponse.Fail("受付中の質問がありません。");
+                    _stopVoting?.Invoke();
                     _current.Close(_now());
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "tally":
