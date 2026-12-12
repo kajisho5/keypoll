@@ -30,11 +30,19 @@ public sealed record LinkResponse
     public bool? DeviceConnected { get; init; }
     public int? KeypadCount { get; init; }
     public PollTally? Tally { get; init; }
+    /// <summary>機器チェックのまとめ。受信機アプリが機器チェックを持っていないときは null。</summary>
+    public CheckReport? Check { get; init; }
 
     public static LinkResponse Fail(string error) => new() { Ok = false, Error = error };
 }
 
 /// <summary>2つのソフトの間の通信の決まり。1行に JSON を1つ。</summary>
+/// <summary>
+/// 機器チェックのまとめ。アドインの「状態を確かめる」に出す。
+/// Done は「一度はチェックを終えた」。Checking の間の数は、そこまでに届いた分。
+/// </summary>
+public sealed record CheckReport(bool Checking, bool Done, int Total, int Responded, int StopCount, int WarnCount);
+
 public static class LinkProtocol
 {
     public const string DefaultPipeName = "keypoll-link";
@@ -76,14 +84,18 @@ public static class LinkProtocol
 /// </summary>
 public sealed class LinkServer : IAsyncDisposable
 {
-    private static readonly HashSet<string> KnownTypes = ["status", "start", "close", "tally"];
+    private static readonly HashSet<string> KnownTypes = ["status", "start", "close", "tally", "check"];
     private readonly string _pipeName;
     private readonly Func<LinkRequest, LinkResponse> _handler;
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
 
-    public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName)
+    private readonly Action<string>? _onProblem;
+
+    /// <param name="onProblem">窓口で起きた問題の知らせ先（記録ファイルなど）。</param>
+    public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName, Action<string>? onProblem = null)
     {
+        _onProblem = onProblem;
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
         _pipeName = pipeName;
     }
@@ -105,6 +117,13 @@ public sealed class LinkServer : IAsyncDisposable
                 await pipe.DisposeAsync().ConfigureAwait(false);
                 return;
             }
+            catch (IOException ex)
+            {
+                // 相手がつないですぐ切った、など。この1回だけあきらめて、窓口は開け続ける（ここで抜けると、二度とつながらなくなる）
+                _onProblem?.Invoke($"接続の受け付けに失敗（続けて待つ） {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}");
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                continue;
+            }
             _ = Task.Run(() => ServeAsync(pipe, ct), ct);
         }
     }
@@ -119,7 +138,17 @@ public sealed class LinkServer : IAsyncDisposable
                 {
                     var line = await LinkProtocol.ReadLineAsync(pipe, ct).ConfigureAwait(false);
                     if (line is null) return;
-                    var response = Handle(line);
+                    LinkResponse response;
+                    try
+                    {
+                        response = Handle(line);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        // 黙って切らない。記録に残し、頼んだ側にも失敗を返す
+                        _onProblem?.Invoke($"頼みごとの処理に失敗 {ex}");
+                        response = LinkResponse.Fail($"受信機アプリの中で問題が起きました。（{ex.Message}）");
+                    }
                     await LinkProtocol.WriteLineAsync(pipe, JsonSerializer.Serialize(response, LinkProtocol.Json), ct).ConfigureAwait(false);
                 }
             }
@@ -210,14 +239,20 @@ public sealed class PollHost
     private readonly List<PollRound> _history = [];
     private PollRound? _current;
 
+    private readonly Func<CheckReport?>? _checkReport;
+    /// <summary>機器チェックを始める。始められなかったら理由を返す。</summary>
+    private readonly Func<string?>? _startCheck;
     private readonly Action<Question>? _startVoting;
     private readonly Action? _stopVoting;
 
     /// <param name="startVoting">機器に投票の受け取りを始めさせる。できないときは <see cref="DeviceException"/> を投げる。</param>
     /// <param name="stopVoting">機器に投票の受け取りを止めさせる。</param>
     public PollHost(Func<int> keypadCount, Func<bool> deviceConnected, Func<DateTimeOffset>? now = null,
-        Action<Question>? startVoting = null, Action? stopVoting = null, Func<int>? firstKeypad = null)
+        Action<Question>? startVoting = null, Action? stopVoting = null, Func<int>? firstKeypad = null,
+        Func<CheckReport?>? checkReport = null, Func<string?>? startCheck = null)
     {
+        _checkReport = checkReport;
+        _startCheck = startCheck;
         _keypadCount = keypadCount;
         _firstKeypad = firstKeypad ?? (() => 1);
         _deviceConnected = deviceConnected;
@@ -322,7 +357,13 @@ public sealed class PollHost
         switch (request.Type)
         {
             case "status":
-                return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = current?.Tally() };
+                return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Tally = current?.Tally(), Check = _checkReport?.Invoke() };
+            case "check":
+                // 受信機は、機器チェックと投票を同時には動かせない見込み。受付中は始めない
+                if (current is { IsOpen: true }) return LinkResponse.Fail("投票の受付中は、機器チェックを始められません。締め切ってから、もう一度押してください。");
+                if (_startCheck is null) return LinkResponse.Fail("この受信機アプリは、離れた所からの機器チェックに対応していません。");
+                if (_startCheck() is { } checkProblem) return LinkResponse.Fail(checkProblem);
+                return new LinkResponse { Ok = true, DeviceConnected = _deviceConnected(), KeypadCount = _keypadCount(), Check = _checkReport?.Invoke() };
             case "start":
                 if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
                 var question = request.Question!;

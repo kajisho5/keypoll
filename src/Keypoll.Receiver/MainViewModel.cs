@@ -105,7 +105,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _practiceScenario = practiceScenario;
         // パワポ用アドインからの頼みごとを受ける窓口。機器は設定で入れ替わるので、その時点の機器に渡す
         _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
-            startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting(), firstKeypad: () => _board!.FirstKeypad);
+            startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting(), firstKeypad: () => _board!.FirstKeypad,
+            checkReport: () => _checkReport, startCheck: () => _dispatcher.Invoke(StartCheckFromLink));
         _pollHost.Submitted += (round, press, result) => Journal(() => _journal.Press(_settings.Practice, round, press, result));
         _pollHost.RoundChanged += round =>
         {
@@ -113,7 +114,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _dispatcher.BeginInvoke(() => Raise(nameof(CanExportVotes)));
         };
         (_board, _device) = Build(settings);
-        _linkServer = new LinkServer(_pollHost.Handle);
+        _linkServer = new LinkServer(_pollHost.Handle, onProblem: problem => _log.Write("アドインとの窓口：" + problem));
         _linkServer.Start();
         if (StartLan(settings) is { } lanProblem) notice = notice is null ? lanProblem : notice + "\n" + lanProblem;
         ErrorText = notice ?? "";
@@ -507,6 +508,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    /// <summary>アドインに返す機器チェックのまとめ。画面のスレッドで作り、窓口のスレッドから読む。</summary>
+    private volatile CheckReport? _checkReport;
+
+    /// <summary>アドインから頼まれた機器チェックを始める。始められなかったら理由を返す。画面のスレッドで呼ぶ。</summary>
+    private string? StartCheckFromLink()
+    {
+        if (_board.IsChecking) return "機器チェックは、もう始まっています。";
+        if (_scan is not null) return "受信機アプリが受信機を探している途中です。少し待ってから、もう一度押してください。";
+        StartCheck();
+        if (_board.IsChecking) return null;
+        return ErrorText.Length > 0 ? ErrorText : "機器チェックを始められませんでした。受信機アプリの画面を確かめてください。";
+    }
+
     public void StartCheck()
     {
         if (!TryConnect()) return;
@@ -883,6 +897,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             : $"登録した番号（{_board.FirstKeypad}〜{_board.LastKeypad}）の外の番号から応答がありました：{string.Join("、", outOfRange.Take(10))}{(outOfRange.Count > 10 ? " ほか" : "")}。設定（最初の番号と台数）か、キーパッドの番号を確かめてください。";
 
         var sum = _board.Summary();
+        _checkReport = new CheckReport(_board.IsChecking, _lastCheck is not null, sum.Total, sum.Responded, sum.StopCount, sum.WarnCount);
         RespondedText = sum.Responded.ToString(CultureInfo.InvariantCulture);
         TotalText = $" / {sum.Total}";
         StopText = sum.StopCount.ToString(CultureInfo.InvariantCulture);

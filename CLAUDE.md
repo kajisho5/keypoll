@@ -46,7 +46,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 
 - 受信機アプリが32ビットなのは、メーカーの通信部品が32ビット専用のため。
 - アドインが .NET Framework なのは、PowerPoint に読み込まれる部品はそれでしか作れないため。Core（.NET 10）は参照できないので、通信は `LinkPipe.cs` に、質問の設定は `QuestionSpec.cs` に別に書いてある。食い違いは `AddInSharedTests.cs` が見つける。
-- 2つのソフトの間は、名前付きパイプ `keypoll-link` で、1行に JSON を1つ送り合う。頼みごとは `status` `start` `close` `tally` の4種類。`start` の `join`（同じ質問が受付中ならやり直さない）と、`close` `tally` の `questionId`（質問の名指し）は、2台の PC から使うための物。
+- 2つのソフトの間は、名前付きパイプ `keypoll-link` で、1行に JSON を1つ送り合う。頼みごとは `status` `start` `close` `tally` `check` の5種類。`check` は機器チェックを始める（受付中は断る）。`status` の返事には機器チェックのまとめ（`check`）が付く。`start` の `join`（同じ質問が受付中ならやり直さない）と、`close` `tally` の `questionId`（質問の名指し）は、2台の PC から使うための物。
 - ほかの PC のアドインからは TCP（標準のポート 47611）で同じ JSON を送る。つながると受信機アプリが1回きりの合図を送り、アドインは「JSON」と「合言葉で作った確かめの値（HMAC-SHA256）」を1行ずつ返す。1回の頼みごとごとにつなぎ直す。受信機アプリ側は `src/Keypoll.Core/LanLink.cs`、アドイン側は `LinkSettings.cs`（決まり）と `LinkPipe.cs`（通信）。食い違いは `LanLinkTests.cs` が見つける。
 - アドインの「つなぐ先」と役目は `%APPDATA%\keypoll\addin-settings.txt` に保存する。バックアップ（見るだけ）は `start` も `close` も送らず、`status` と名指しの `tally` だけを使う。
 - `keypoll.exe --lan-port 番号 --lan-key 合言葉` で、保存した設定を変えずに、その起動だけ LAN の窓口を開く（自動ビルドの中の確認用）。
@@ -79,6 +79,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - 旧ソフトで作ったパワポの取り込み（バージョン 0.11.0）：タブの「旧ソフトの質問を取り込む」。読み替えは `LegacyImport.cs`、スライドへの書き込みは `Connect.ImportLegacy`。旧ソフトの設定はスライドのタグ（無ければ図形 `powercom_poller` のタグ）にある。種類は `ANSWERTYPE`（0〜7＝1つ選ぶ、9＝複数選ぶ、10・11＝数字。ほかは取り込まない）。選択肢の数は `POINT` を「~」で分けた数から 1 を引いた物（サンプルの全質問で一致）。ただし、答えを減らしたスライドでは `POINT` が前の数のまま残る（本番のファイルで、答え3行に対して4。バージョン 0.11.1）。番号つきの箇条書きで並んだ答えの行があれば、その数を優先する（`LegacyQuestion.FitToAnswerLines`、`Connect.CountNumberedLines`）。正解は `CORRECTITEM`、選べる数は `ELECTNUM`、制限時間は `ISUSETIMER` が True のときだけ `COUNTDOWN`。旧ソフトの図形（`powercom_poller` `powercom_countdown`）は隠すだけで消さない。
 - 機材の組と、1001 番からのキーパッド（バージョン 0.12.0）：受信機アプリの「設定」に「機材の組」のボタン（押すと、受信機の番号・アドレス・キーパッドの最初の番号と台数が欄に入る。切り替わるのは「この設定にする」を押したとき）と、「キーパッドの最初の番号」。組の定義は `src/Keypoll.Core/EquipmentKit.cs`（最初から入れてあるのは、本番機の設定ファイルにあった3つ）。番号の範囲は `CheckBoard`（`FirstKeypad`、`RangeProblem`。番号の上限は 9999、1組の台数の上限は 1000 のまま）。番号は画面・集計・書き出し・名簿のどこでも本当の番号（1001 など）で持つ。練習用の機器（`SimulatedDevice`）の筋書きは「何台目か」で指定する。画面の確かめは `keypoll.exe --screenshot … --first 1001`。
 - 受信機まわり（バージョン 0.15.0）：機器チェックは `HardwareTest`（旧ソフトの「キーパッドのテスト」の画面とメーカーのサンプルが使っている部品。旧ソフトは `HardwareMonitor.Enabled` を一度も入にしていない）。始められなかったときだけ `HardwareMonitor` で試し、記録に残す。投票の前に機器チェックを止め、締切で再開する（`CheckVoteSwitch`。投票の受付中は機器チェックを始められない）。「設定」の「つながっている受信機を探す」は、機材の組の番号とアドレスをまとめて渡し（`ReceiverScan`、`SunVoteDevice.ForScan`）、答えた組の値を欄に入れる。
+- アドインからの機器チェック（バージョン 0.16.0）：タブの「全台をチェック」（`Connect.StartDeviceCheck`）と、まとめの1行（`QuestionSpec.CheckLine`）。受信機アプリ側は `PollHost` の `check` と `MainViewModel.StartCheckFromLink`。バックアップ（見るだけ）の PC と、投票の受付中は始められない。押したあとは、チェックが終わるまで 0.4 秒ごとに状態を取る。
 - 途中から替わった PC（バージョン 0.10.1）：質問スライドに入ったときと、送りのボタンで受付を始める前に、その質問が受信機アプリでもう締め切ってあるかを聞く（`Connect.LearnClosed`）。締切済みなら結果を出し、受付をやり直さない。リハーサルの結果も同じ扱いになるので、本番前に受信機アプリを開き直してもらう。
 - サーバー PC・メイン PC・バックアップ PC の3台構成（バージョン 0.9.0）：受信機アプリの「設定」に「LAN の窓口を開く」、ポート番号、合言葉。アドインのタブに「つなぐ先」（この PC／サーバー PC、アドレス、合言葉、この PC の役目）。バックアップは見るだけで、メインが締め切るまで結果を描き直し続ける。役目を「メイン」に替えると操作を引き継げる。
 - 自動ビルド（Windows）で確かめてあること（LAN は、1台の中の自分あての通信で、アドイン2つを動かして確かめている）：アドインと本物の受信機アプリ（練習モード）の間の通信、質問から結果までの流れ（PowerPoint は代わりの入れ物）、アドインの登録と呼び出し（64ビットと32ビット）。
