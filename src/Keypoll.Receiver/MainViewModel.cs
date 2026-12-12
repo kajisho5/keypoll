@@ -346,7 +346,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         IKeypadDevice device = s.Practice
             ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
-            : new SunVoteDevice(s.BaseId, _log, s.VendorFolder, s.ConnectionMode, s.NetworkAddress);
+            : new SunVoteDevice(s.BaseId, _log, s.VendorFolder, s.ConnectionMode, s.NetworkAddress, action => _dispatcher.Invoke(action));
         device.ReadingReceived += _queue.Enqueue;
         device.KeyPressed += press => _pollHost.Submit(press);
         device.ConnectionChanged += (ok, detail) => _dispatcher.BeginInvoke(() => OnConnectionChanged(ok, detail));

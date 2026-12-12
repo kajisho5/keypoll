@@ -223,11 +223,11 @@
                         <TextBlock Style="{StaticResource Caption}" Text="受信機とのつなぎ方" Margin="0,0,0,4" />
                         <StackPanel Orientation="Horizontal" MinHeight="36">
                             <RadioButton Content="USB" IsChecked="{Binding UsbInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="0,0,16,0" />
-                            <RadioButton Content="LAN（お試し）" IsChecked="{Binding NetworkInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
+                            <RadioButton Content="LAN" IsChecked="{Binding NetworkInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
                         </StackPanel>
                     </StackPanel>
                     <StackPanel Margin="0,0,24,8">
-                        <TextBlock Style="{StaticResource Caption}" Text="受信機のアドレス（LAN のとき。旧ソフトに入れていた値）" Margin="0,0,0,4" />
+                        <TextBlock Style="{StaticResource Caption}" Text="受信機の IP アドレス（LAN のとき。例：200.200.100.251）" Margin="0,0,0,4" />
                         <TextBox Style="{StaticResource Field}" Width="220" MaxLength="100" IsEnabled="{Binding NetworkInput}"
                                  Text="{Binding AddressInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
                     </StackPanel>
