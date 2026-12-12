@@ -114,7 +114,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _dispatcher.BeginInvoke(() => Raise(nameof(CanExportVotes)));
         };
         (_board, _device) = Build(settings);
-        _linkServer = new LinkServer(_pollHost.Handle);
+        _linkServer = new LinkServer(_pollHost.Handle, onProblem: problem => _log.Write("アドインとの窓口：" + problem));
         _linkServer.Start();
         if (StartLan(settings) is { } lanProblem) notice = notice is null ? lanProblem : notice + "\n" + lanProblem;
         ErrorText = notice ?? "";

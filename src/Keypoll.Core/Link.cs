@@ -90,8 +90,12 @@ public sealed class LinkServer : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
 
-    public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName)
+    private readonly Action<string>? _onProblem;
+
+    /// <param name="onProblem">窓口で起きた問題の知らせ先（記録ファイルなど）。</param>
+    public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName, Action<string>? onProblem = null)
     {
+        _onProblem = onProblem;
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
         _pipeName = pipeName;
     }
@@ -113,6 +117,13 @@ public sealed class LinkServer : IAsyncDisposable
                 await pipe.DisposeAsync().ConfigureAwait(false);
                 return;
             }
+            catch (IOException ex)
+            {
+                // 相手がつないですぐ切った、など。この1回だけあきらめて、窓口は開け続ける（ここで抜けると、二度とつながらなくなる）
+                _onProblem?.Invoke($"接続の受け付けに失敗（続けて待つ） {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}");
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                continue;
+            }
             _ = Task.Run(() => ServeAsync(pipe, ct), ct);
         }
     }
@@ -127,7 +138,17 @@ public sealed class LinkServer : IAsyncDisposable
                 {
                     var line = await LinkProtocol.ReadLineAsync(pipe, ct).ConfigureAwait(false);
                     if (line is null) return;
-                    var response = Handle(line);
+                    LinkResponse response;
+                    try
+                    {
+                        response = Handle(line);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        // 黙って切らない。記録に残し、頼んだ側にも失敗を返す
+                        _onProblem?.Invoke($"頼みごとの処理に失敗 {ex}");
+                        response = LinkResponse.Fail($"受信機アプリの中で問題が起きました。（{ex.Message}）");
+                    }
                     await LinkProtocol.WriteLineAsync(pipe, JsonSerializer.Serialize(response, LinkProtocol.Json), ct).ConfigureAwait(false);
                 }
             }

@@ -73,9 +73,11 @@ jobs:
           dotnet test tests/Keypoll.PowerPointAddIn.Tests -c Release
 
       # 受信機アプリが途中で落ちたときは、その記録を出す
-      - name: 受信機アプリの記録を出す（失敗したとき）
-        if: failure()
+      - name: 受信機アプリの記録を出す
+        if: always()
         run: |
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA "keypoll\logs") -Filter "comm-*.txt" -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content $_.FullName -Encoding UTF8 | Select-String "窓口" | Select-Object -First 40 | ForEach-Object { Write-Host $_.Line } }
           $log = Join-Path $env:LOCALAPPDATA "keypoll\logs\error.txt"
           if (Test-Path $log) { Get-Content $log -Encoding UTF8 } else { Write-Host "error.txt はありません: $log" }
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime', 'Application Error' } -MaxEvents 6 -ErrorAction SilentlyContinue |
