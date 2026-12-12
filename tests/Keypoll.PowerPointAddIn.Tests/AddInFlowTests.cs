@@ -126,7 +126,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             var limit = Stopwatch.StartNew();
             while (!done())
             {
-                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "）");
+                Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + Label(Ribbon.Detail) + "／" + Label(Ribbon.Status) + "／" + Label(Ribbon.CheckInfo) + "）");
                 Thread.Sleep(100);
                 _addIn.PollNow();
             }
@@ -561,7 +561,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.Empty(_messages);
             Assert.StartsWith("機器チェック中：応答 ", Label(Ribbon.CheckInfo));
             PollUntil(() => Label(Ribbon.CheckInfo).StartsWith("機器チェック中：応答 ") && !Label(Ribbon.CheckInfo).StartsWith("機器チェック中：応答 0 /"),
-                "機器チェックの応答が増えるのを待った（今の表示：" + Label(Ribbon.CheckInfo) + "）");
+                "機器チェックの応答が増えるのを待った");
 
             // もう始まっているときは、受信機アプリが断る
             Press(Ribbon.Check);
