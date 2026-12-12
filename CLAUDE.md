@@ -48,7 +48,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 - アドインが .NET Framework なのは、PowerPoint に読み込まれる部品はそれでしか作れないため。Core（.NET 10）は参照できないので、通信は `LinkPipe.cs` に、質問の設定は `QuestionSpec.cs` に別に書いてある。食い違いは `AddInSharedTests.cs` が見つける。
 - 2つのソフトの間は、名前付きパイプ `keypoll-link` で、1行に JSON を1つ送り合う。頼みごとは `status` `start` `close` `tally` の4種類。
 - アドインは PowerPoint を `dynamic` で操作し、Office の部品は参照しない。使う機能の名前と番号は Microsoft の定義（NuGet の `Microsoft.Office.Interop.PowerPoint`、`MicrosoftOfficeCore`、`Microsoft.VisualStudio.Interop`）で確かめてある。新しい機能を使うときは、`FakePowerPoint.cs` にも同じ名前で足す。
-- アドインのファイル：`Connect.cs`（本体）、`Ribbon.cs`（タブの定義）、`QuestionSpec.cs`（スライドのタグ）、`BarLayout.cs`（棒グラフの置き場所）、`CountBox.cs`（発表者画面の回答数）、`LinkPipe.cs`（通信）。
+- アドインのファイル：`Connect.cs`（本体）、`Ribbon.cs`（タブの定義）、`QuestionSpec.cs`（スライドのタグ）、`BarStyle.cs`（棒のデザイン、色、答えの名前の読み取り）、`BarLayout.cs`（結果の置き場所）、`CountBox.cs`（発表者画面の回答数）、`LinkPipe.cs`（通信）。
 - アドインを入れる処理は `src/Keypoll.Receiver/AddInInstaller.cs`。DLL を `%APPDATA%\keypoll\addin` に写し、利用者ごとのレジストリ（HKCU）に書く。
 
 ## 今の状態と次にやること（2026-12-12 時点）
@@ -57,9 +57,11 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 
 - 機器チェックの画面：練習モード（架空のデータ）で動く。
 - 受信機アプリの中で、アドインからの頼みごとを受ける窓口が動く。練習モードでは架空の投票が集計に入る。
-- パワポ用アドイン（バージョン 0.4.0）：
+- パワポ用アドイン（バージョン 0.5.0）：
   - タブ「keypoll」：受信機アプリの状態、質問の種類と選択肢の数、「このスライドを質問にする」「質問をやめる」「結果スライドを後ろに追加」「受付開始」「締切」。
-  - スライドショーで質問スライドに入ると受付を始め、出ると締め切る。結果スライドに入ると締め切って、棒グラフを図形で描く（数字入力は平均・最小・最大、出席確認は人数）。
+  - スライドショーで質問スライドに入ると受付を始め、出ると締め切る。結果スライドに入ると締め切って、結果を図形で描く（数字入力は平均・最小・最大、出席確認は人数）。
+  - 選ぶ質問の結果は、答えの名前の下に横棒、棒のすぐ右に割合。いちばん多い答えがいちばん長い。7つ以上は2列。台数と票数は出さない。答えの名前は質問スライドの本文から読む。
+  - 棒のデザインは14種類（タブの「棒のデザイン」）。色は、結果スライドの見本の棒を PowerPoint の塗りつぶしで変えると覚える。決めた形は `docs/design.md` の「結果の見せ方」。
   - 受付中は 0.4 秒ごとに集計を取る。画面が2枚のときだけ、発表者側の画面に回答数を出す。
   - 受信機アプリの「設定」に「PowerPoint にアドインを入れる」「アドインを外す」。
 - 自動ビルド（Windows）で確かめてあること：アドインと本物の受信機アプリ（練習モード）の間の通信、質問から結果までの流れ（PowerPoint は代わりの入れ物）、アドインの登録と呼び出し（64ビットと32ビット）。
@@ -72,6 +74,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 
 ### 未確認のこと
 
+- 棒のデザイン14種類の、本物の PowerPoint での見え方（グラデーションの向き、しま模様、影、斜めカットの形）と、塗りつぶしで変えた色を覚える動き。代わりの入れ物でしか確かめていない。
 - 本物の PowerPoint での動作すべて。自動ビルドの環境には PowerPoint が無い。とくに：タブが出るか、スライドショーの出来事（開始 2011、ページ送り 2013、終了 2014、スライドの選び直し 2016）が届くか、スライドショー中に描いた図形がすぐ映るか、前のスライドに戻ったときにも出来事が届くか、発表者ツールと回答数の表示の重なり。
 - ダウンロードした zip から入れたアドインが、Windows の「インターネットから取得」の印で止められないか（写しを作り直して印を外す作りにはしてある）。
 - 利用者名に日本語や空白がある PC での、アドインの読み込み。

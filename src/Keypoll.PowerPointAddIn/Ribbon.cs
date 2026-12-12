@@ -32,6 +32,7 @@ namespace Keypoll.PowerPointAddIn
         public const string MakeQuestion = "makeQuestion";
         public const string ClearQuestion = "clearQuestion";
         public const string AddResult = "addResult";
+        public const string BarStyle = "barStyle";
         public const string Open = "open";
         public const string Close = "close";
 
@@ -56,6 +57,9 @@ namespace Keypoll.PowerPointAddIn
           <button id=""makeQuestion"" label=""このスライドを質問にする"" onAction=""OnButton"" />
           <button id=""clearQuestion"" label=""質問をやめる"" onAction=""OnButton"" />
           <button id=""addResult"" label=""結果スライドを後ろに追加"" onAction=""OnButton"" />
+        </group>
+        <group id=""lookGroup"" label=""結果の見た目"">
+          <dropDown id=""barStyle"" label=""棒のデザイン"" sizeString=""ＷＷＷＷＷＷＷＷＷ"" getItemCount=""GetItemCount"" getItemLabel=""GetItemLabel"" getSelectedItemIndex=""GetSelectedItemIndex"" onAction=""OnDropDown"" />
         </group>
         <group id=""runGroup"" label=""本番"">
           <button id=""open"" label=""受付開始"" onAction=""OnButton"" />

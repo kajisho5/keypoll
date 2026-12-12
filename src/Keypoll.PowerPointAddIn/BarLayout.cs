@@ -22,62 +22,90 @@ namespace Keypoll.PowerPointAddIn
         public float Bottom => Top + Height;
     }
 
-    /// <summary>棒グラフの1本ぶん。</summary>
-    internal sealed class BarItem
+    /// <summary>結果の1行ぶん。答えの名前の下に棒、棒のすぐ右に割合。</summary>
+    internal sealed class RowItem
     {
-        public Box Bar;
-        /// <summary>棒の上に出す、票数と割合。</summary>
-        public Box ValueBox;
-        public string ValueText;
-        /// <summary>棒の下に出す、選択肢の番号。</summary>
         public Box NameBox;
         public string NameText;
+        public Box Bar;
+        /// <summary>票が無い行。棒の代わりに細い印を描く。</summary>
+        public bool Empty;
+        public Box PercentBox;
+        public string PercentText;
     }
 
     /// <summary>
     /// 結果スライドの置き場所の計算。PowerPoint に触らない計算だけをここに置き、テストできるようにしている。
-    /// スライドの上 28% は題名のために空け、グラフはその下に描く。
+    /// スライドの上 28% は題名のために空け、結果はその下に描く。
+    /// いちばん多い答えの棒がいちばん長く、ほかはそれに対する割合の長さになる。
     /// </summary>
     internal static class BarLayout
     {
-        /// <summary>票が 0 の選択肢にも、場所が分かるように細い線を引く。</summary>
-        public const float EmptyBarHeight = 2f;
+        /// <summary>票が 0 の答えにも、場所が分かるように細い印を置く。</summary>
+        public const float EmptyBarWidth = 2f;
+
+        /// <summary>この数以上の答えは、2列に分ける。</summary>
+        public const int TwoColumnsFrom = 7;
+
+        /// <summary>見本（編集の画面）で割合の代わりに出す文字。</summary>
+        public const string SamplePercent = "–%";
+
+        private static readonly int[] SampleCounts = { 6, 10, 4, 8, 7, 3, 9, 5, 2, 6 };
 
         public static Box ChartArea(float slideWidth, float slideHeight) =>
-            new Box(slideWidth * 0.08f, slideHeight * 0.28f, slideWidth * 0.84f, slideHeight * 0.58f);
-
-        /// <summary>グラフの下に出す、回答数の1行。</summary>
-        public static Box FooterArea(float slideWidth, float slideHeight) =>
-            new Box(slideWidth * 0.08f, slideHeight * 0.88f, slideWidth * 0.84f, slideHeight * 0.08f);
+            new Box(slideWidth * 0.08f, slideHeight * 0.28f, slideWidth * 0.84f, slideHeight * 0.66f);
 
         /// <summary>グラフの代わりに文を出すとき（数字入力、出席確認、うまくいかないとき）の場所。</summary>
         public static Box MessageArea(float slideWidth, float slideHeight) =>
             new Box(slideWidth * 0.08f, slideHeight * 0.34f, slideWidth * 0.84f, slideHeight * 0.40f);
 
-        public static float FooterFontSize(float slideHeight) => slideHeight * 0.04f;
+        public static float NoteFontSize(float slideHeight) => slideHeight * 0.04f;
         public static float MessageFontSize(float slideHeight) => slideHeight * 0.06f;
 
-        /// <summary>棒の上と下の文字の大きさ。選択肢が多いときは、列の幅に合わせて小さくする。</summary>
-        public static float LabelFontSize(float slideWidth, float slideHeight, int choiceCount)
+        public static int Columns(int choiceCount) => choiceCount >= TwoColumnsFrom ? 2 : 1;
+
+        /// <summary>1行の高さ。答えが増えると詰まる。</summary>
+        public static float RowPitch(float slideWidth, float slideHeight, int choiceCount)
         {
-            var slot = ChartArea(slideWidth, slideHeight).Width / Math.Max(1, choiceCount);
-            return Math.Min(slideHeight * 0.04f, slot * 0.26f);
+            var columns = Columns(choiceCount);
+            var rows = (choiceCount + columns - 1) / columns;
+            return Math.Min(slideHeight * 72f / 540f, ChartArea(slideWidth, slideHeight).Height / Math.Max(1, rows));
         }
 
-        public static List<BarItem> Build(float slideWidth, float slideHeight, int[] counts, int responded)
+        public static float FontSize(float slideWidth, float slideHeight, int choiceCount) =>
+            Math.Min(slideHeight * 24f / 540f, RowPitch(slideWidth, slideHeight, choiceCount) * 0.46f);
+
+        public static float BarHeight(float slideWidth, float slideHeight, int choiceCount) =>
+            Math.Min(slideHeight * 22f / 540f, RowPitch(slideWidth, slideHeight, choiceCount) * 0.30f);
+
+        /// <summary>見本に使う、架空の票数。</summary>
+        public static int[] Sample(int choiceCount)
+        {
+            var counts = new int[choiceCount];
+            for (var i = 0; i < choiceCount; i++) counts[i] = SampleCounts[i % SampleCounts.Length];
+            return counts;
+        }
+
+        /// <param name="names">答えの名前。無い所は null か空にする（番号だけ出す）。</param>
+        /// <param name="sample">見本のとき。割合の数字を出さない。</param>
+        public static List<RowItem> Build(float slideWidth, float slideHeight, int[] counts, int responded, string[] names, bool sample)
         {
             if (counts == null) throw new ArgumentNullException(nameof(counts));
-            var items = new List<BarItem>(counts.Length);
+            var items = new List<RowItem>(counts.Length);
             if (counts.Length == 0) return items;
 
             var area = ChartArea(slideWidth, slideHeight);
-            var slot = area.Width / counts.Length;
-            var barWidth = slot * 0.62f;
-            var fontSize = LabelFontSize(slideWidth, slideHeight, counts.Length);
-            var valueHeight = fontSize * 3.0f; // 票数と割合の2行ぶん
-            var nameHeight = fontSize * 1.8f;
-            var barBottom = area.Bottom - nameHeight;
-            var barMaxHeight = barBottom - (area.Top + valueHeight);
+            var columns = Columns(counts.Length);
+            var rows = (counts.Length + columns - 1) / columns;
+            var columnGap = slideWidth * 0.05f;
+            var columnWidth = (area.Width - columnGap * (columns - 1)) / columns;
+            var pitch = RowPitch(slideWidth, slideHeight, counts.Length);
+            var fontSize = FontSize(slideWidth, slideHeight, counts.Length);
+            var barHeight = BarHeight(slideWidth, slideHeight, counts.Length);
+            var nameHeight = fontSize * 1.35f;
+            var percentWidth = fontSize * 3.2f; // 「100%」が入る幅
+            var gap = PercentGap(slideWidth, slideHeight, counts.Length);
+            var barMax = columnWidth - percentWidth - gap;
 
             var top = 0;
             foreach (var count in counts) top = Math.Max(top, count);
@@ -85,20 +113,45 @@ namespace Keypoll.PowerPointAddIn
             for (var i = 0; i < counts.Length; i++)
             {
                 var count = Math.Max(0, counts[i]);
-                var height = top == 0 || count == 0 ? EmptyBarHeight : Math.Max(EmptyBarHeight, barMaxHeight * count / top);
-                var slotLeft = area.Left + slot * i;
-                var bar = new Box(slotLeft + (slot - barWidth) / 2f, barBottom - height, barWidth, height);
-                items.Add(new BarItem
+                var left = area.Left + (columnWidth + columnGap) * (i / rows);
+                var rowTop = area.Top + pitch * (i % rows);
+                var barTop = rowTop + nameHeight + pitch * 0.05f;
+                var empty = top == 0 || count == 0;
+                var width = empty ? EmptyBarWidth : Math.Max(EmptyBarWidth, barMax * count / top);
+                var bar = new Box(left, barTop, width, barHeight);
+                var number = (i + 1).ToString(CultureInfo.InvariantCulture);
+                var name = names != null && i < names.Length ? (names[i] ?? "").Trim() : "";
+                items.Add(new RowItem
                 {
+                    NameBox = new Box(left, rowTop, columnWidth, nameHeight),
+                    NameText = name.Length > 0 ? number + "　" + name : number,
                     Bar = bar,
-                    ValueBox = new Box(slotLeft, bar.Top - valueHeight, slot, valueHeight),
-                    ValueText = count.ToString(CultureInfo.InvariantCulture) + "\r" + Percent(count, responded),
-                    NameBox = new Box(slotLeft, barBottom, slot, nameHeight),
-                    NameText = (i + 1).ToString(CultureInfo.InvariantCulture),
+                    Empty = empty,
+                    // 棒と同じ高さの枠に、上下の中央で置く
+                    PercentBox = new Box(bar.Right + gap, barTop, percentWidth, barHeight),
+                    PercentText = sample ? SamplePercent : Percent(count, responded),
                 });
             }
             return items;
         }
+
+        /// <summary>
+        /// 棒を、同じ大きさの小さな部品（ブロックや丸）の並びに分ける。
+        /// 途中で切れた部品が出ないよう、棒の長さに入る数だけ並べる。短い棒でも1つは置く。
+        /// </summary>
+        public static List<Box> Pieces(Box bar, float unit, float gap)
+        {
+            var count = Math.Max(1, (int)Math.Floor((bar.Width + gap) / (unit + gap) + 0.001f));
+            var pieces = new List<Box>(count);
+            var top = bar.Top + (bar.Height - Math.Min(unit, bar.Height)) / 2f;
+            for (var i = 0; i < count; i++)
+                pieces.Add(new Box(bar.Left + (unit + gap) * i, top, unit, Math.Min(unit, bar.Height)));
+            return pieces;
+        }
+
+        /// <summary>割合を置く場所の、棒との間。</summary>
+        public static float PercentGap(float slideWidth, float slideHeight, int choiceCount) =>
+            FontSize(slideWidth, slideHeight, choiceCount) * 0.4f;
 
         /// <summary>回答した台数に対する割合。回答が無いときは 0%。</summary>
         public static string Percent(int count, int responded)
