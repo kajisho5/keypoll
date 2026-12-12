@@ -45,7 +45,8 @@ jobs:
             @{ name = "alert-250";    args = "--scenario alert --count 250" },
             @{ name = "checking-300"; args = "--scenario checking --count 300" },
             @{ name = "idle-100";     args = "--scenario idle --count 100" },
-            @{ name = "settings-100"; args = "--scenario settings --count 100" }
+            @{ name = "settings-100"; args = "--scenario settings --count 100" },
+            @{ name = "alert-1001-220"; args = "--scenario alert --count 220 --first 1001" }
           )
           foreach ($c in $cases) {
             $png = Join-Path (Resolve-Path shots) "$($c.name).png"
@@ -236,4 +237,4 @@ jobs:
           gh release create "v$VERSION" keypoll-*-win-x86.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "keypoll バージョン $VERSION" \
-            --notes "旧ソフト（PowerCom Elite）で作ったパワポの取り込みを直したバージョンです。答えを減らしたスライドでは、旧ソフトの設定に前の選択肢の数が残っていることが、本番のファイルで分かりました。スライドに番号つきの箇条書き（①②③ など）で並んだ答えの行があれば、その数に合わせます。数が違ったときは、取り込みのあとの一覧に出します。本物の PowerPoint では、まだ確かめていません。本番で使っている PC では試さないでください。アドインを入れ直すとき：PowerPoint を閉じて、keypoll.exe の「設定」→「PowerPoint にアドインを入れる」をもう一度押してください。"
+            --notes "機材の組を選べるようにしたバージョンです。受信機アプリの「設定」に「機材の組」のボタンが並び、押すと、受信機の番号、IP アドレス、キーパッドの最初の番号と台数が欄に入ります（「この設定にする」を押すと切り替わります）。最初から3つの組が入っていて、書き換えたり足したりできます。キーパッドの番号が 1001 から始まる組も使えるようになりました（機器チェックの画面、投票の集計、書き出し、名簿のどれも、その番号のまま扱います）。実機の受信機では、まだ確かめていません。本番で使っている PC では試さないでください。"

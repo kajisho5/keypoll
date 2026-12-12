@@ -65,6 +65,9 @@ public sealed record OtherCaseVm(string Label, IReadOnlyList<IssueMarkVm> Marks,
 
 public sealed record IssueMarkVm(bool IsStop, string Number, bool HasLamp = true);
 
+/// <summary>設定の画面に並べる、機材の組のボタン。</summary>
+public sealed record KitVm(string Label, ICommand Pick);
+
 public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly Dispatcher _dispatcher;
@@ -81,6 +84,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private DateTime? _lastCheck;
     private string _errorText = "";
     private bool _settingsOpen;
+    private string _firstInput = "", _kitNameInput = "", _kitNote = "";
     private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "", _addressInput = "", _reportText = "";
     private bool _practiceInput, _networkInput, _lanInput;
     private string _lanPortInput = "", _lanKeyInput = "", _lanText = "";
@@ -101,7 +105,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _practiceScenario = practiceScenario;
         // パワポ用アドインからの頼みごとを受ける窓口。機器は設定で入れ替わるので、その時点の機器に渡す
         _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
-            startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting());
+            startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting(), firstKeypad: () => _board!.FirstKeypad);
         _pollHost.Submitted += (round, press, result) => Journal(() => _journal.Press(_settings.Practice, round, press, result));
         _pollHost.RoundChanged += round =>
         {
@@ -119,6 +123,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         DismissErrorCommand = new RelayCommand(_ => ErrorText = "");
         ToggleSettingsCommand = new RelayCommand(_ => ToggleSettings());
         ApplySettingsCommand = new RelayCommand(_ => ApplySettings());
+        SaveKitCommand = new RelayCommand(_ => SaveKit());
+        DeleteKitCommand = new RelayCommand(_ => DeleteKit());
         InstallAddInCommand = new RelayCommand(_ => InstallAddIn());
         RemoveAddInCommand = new RelayCommand(_ => RemoveAddIn(), () => _addInState != AddInState.NotInstalled);
         _addInState = AddInInstaller.State();
@@ -140,6 +146,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand DismissErrorCommand { get; }
     public ICommand ToggleSettingsCommand { get; }
     public ICommand ApplySettingsCommand { get; }
+    public ICommand SaveKitCommand { get; }
+    public ICommand DeleteKitCommand { get; }
     public ICommand InstallAddInCommand { get; }
     public ICommand RemoveAddInCommand { get; }
 
@@ -175,6 +183,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public bool SettingsOpen { get => _settingsOpen; private set { _settingsOpen = value; Raise(); } }
     public string CountInput { get => _countInput; set { _countInput = value; Raise(); } }
+    public string FirstInput { get => _firstInput; set { _firstInput = value; Raise(); } }
+    public ObservableCollection<KitVm> Kits { get; } = [];
+    public string KitNameInput { get => _kitNameInput; set { _kitNameInput = value; Raise(); } }
+    /// <summary>組を選んだ、覚えた、消したときの知らせ。</summary>
+    public string KitNote { get => _kitNote; private set { _kitNote = value; Raise(); Raise(nameof(HasKitNote)); } }
+    public bool HasKitNote => _kitNote.Length > 0;
     public string BaseIdInput { get => _baseIdInput; set { _baseIdInput = value; Raise(); } }
     public string WarnInput { get => _warnInput; set { _warnInput = value; Raise(); } }
     public string StopInput { get => _stopInput; set { _stopInput = value; Raise(); } }
@@ -443,11 +457,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>書き出す対象（全台）。</summary>
     public IReadOnlyList<KeypadState> AllStates() => _board.AllStates();
+    /// <summary>いちばん小さいキーパッドの番号。</summary>
+    public int FirstKeypad => _board.FirstKeypad;
 
     private (CheckBoard, IKeypadDevice) Build(AppSettings s)
     {
         IKeypadDevice device = s.Practice
-            ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
+            ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues, firstKeypad: s.FirstKeypad)
             : new SunVoteDevice(s.BaseId, _log, s.VendorFolder, s.ConnectionMode, s.NetworkAddress, action => _dispatcher.Invoke(action));
         device.ReadingReceived += _queue.Enqueue;
         device.KeyPressed += press => _pollHost.Submit(press);
@@ -458,7 +474,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             BatteryStopVolts = s.BatteryStopVolts,
             RfWarnBelow = device.DefaultRfWarnBelow,
         };
-        return (new CheckBoard(s.KeypadCount, thresholds), device);
+        return (new CheckBoard(s.KeypadCount, thresholds, s.FirstKeypad), device);
     }
 
     private void OnConnectionChanged(bool ok, string detail)
@@ -570,6 +586,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (!SettingsOpen)
         {
             CountInput = _settings.KeypadCount.ToString(CultureInfo.InvariantCulture);
+            FirstInput = _settings.FirstKeypad.ToString(CultureInfo.InvariantCulture);
+            KitNameInput = "";
+            KitNote = "";
+            ShowKits();
             BaseIdInput = _settings.BaseId.ToString(CultureInfo.InvariantCulture);
             WarnInput = _settings.BatteryWarnVolts.ToString("0.0#", CultureInfo.InvariantCulture);
             StopInput = _settings.BatteryStopVolts.ToString("0.0#", CultureInfo.InvariantCulture);
@@ -592,6 +612,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
         if (!int.TryParse(CountInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            || !int.TryParse(FirstInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var first)
             || !int.TryParse(BaseIdInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var baseId)
             || !double.TryParse(WarnInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var warn)
             || !double.TryParse(StopInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var stop)
@@ -600,7 +621,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ErrorText = "設定は半角の数字で入れてください。";
             return;
         }
-        var next = _settings with { KeypadCount = count, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput,
+        var next = _settings with { KeypadCount = count, FirstKeypad = first, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput,
             ConnectionMode = NetworkInput ? ReceiverConnection.Network : ReceiverConnection.Usb, NetworkAddress = AddressInput.Trim(),
             LanEnabled = LanInput, LanPort = lanPort, LanKey = LanKeyInput.Trim() };
         if (next.Validate() is { } problem)
@@ -629,6 +650,77 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Refresh();
     }
 
+    private void ShowKits()
+    {
+        Kits.Clear();
+        foreach (var kit in _settings.Kits)
+        {
+            var picked = kit;
+            Kits.Add(new KitVm(kit.Label, new RelayCommand(_ => PickKit(picked))));
+        }
+    }
+
+    /// <summary>組の値を、設定の欄に入れる。「この設定にする」を押すまでは、何も変わらない。</summary>
+    private void PickKit(EquipmentKit kit)
+    {
+        BaseIdInput = kit.BaseId.ToString(CultureInfo.InvariantCulture);
+        AddressInput = kit.Address;
+        NetworkInput = true;
+        FirstInput = kit.FirstKeypad.ToString(CultureInfo.InvariantCulture);
+        CountInput = kit.KeypadCount.ToString(CultureInfo.InvariantCulture);
+        KitNameInput = kit.Name;
+        KitNote = $"「{kit.Name}」の値を下の欄に入れました。「この設定にする」を押すと切り替わります。";
+    }
+
+    /// <summary>今の欄の値を、名前を付けて組として覚える（同じ名前があれば入れ替える）。</summary>
+    private void SaveKit()
+    {
+        if (!int.TryParse(CountInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            || !int.TryParse(FirstInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var first)
+            || !int.TryParse(BaseIdInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var baseId))
+        {
+            KitNote = "台数、最初の番号、受信機の番号は、半角の数字で入れてください。";
+            return;
+        }
+        var name = KitNameInput.Trim();
+        var (kits, problem) = EquipmentKit.Put(_settings.Kits, new EquipmentKit(name, baseId, AddressInput, first, count));
+        if (kits is null)
+        {
+            KitNote = problem!;
+            return;
+        }
+        if (StoreKits(kits)) KitNote = $"「{name}」を覚えました。";
+    }
+
+    private void DeleteKit()
+    {
+        var name = KitNameInput.Trim();
+        if (!_settings.Kits.Any(k => k.Name == name))
+        {
+            KitNote = name.Length == 0 ? "消す組のボタンを押してから、もう一度押してください。" : $"「{name}」という組はありません。";
+            return;
+        }
+        if (StoreKits([.. _settings.Kits.Where(k => k.Name != name)])) KitNote = $"「{name}」を消しました。";
+    }
+
+    /// <summary>組の一覧だけを保存する。ほかの設定と、動いている機器はそのまま。</summary>
+    private bool StoreKits(IReadOnlyList<EquipmentKit> kits)
+    {
+        var next = _settings with { Kits = kits };
+        try
+        {
+            next.Save();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            KitNote = $"組を保存できませんでした。（{ex.Message}）";
+            return false;
+        }
+        _settings = next;
+        ShowKits();
+        return true;
+    }
+
     private void Refresh()
     {
         if (_currentCase >= _board.CaseCount) _currentCase = 0;
@@ -641,7 +733,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             var index = c.Index;
             var quiet = c.StopCount == 0 && c.WarnCount == 0;
             var quietText = c.WaitingCount > 0 ? $"応答待ち {c.WaitingCount}"
-                : all[c.From - 1].Verdict == Verdict.NotChecked ? "未チェック" : "異常なし";
+                : all[c.From - _board.FirstKeypad].Verdict == Verdict.NotChecked ? "未チェック" : "異常なし";
             Tabs.Add(new CaseTabVm(index, $"{c.From}–{c.To}", index == _currentCase,
                 c.StopCount > 0, c.StopCount.ToString(CultureInfo.InvariantCulture),
                 c.WarnCount > 0, c.WarnCount.ToString(CultureInfo.InvariantCulture),
@@ -669,7 +761,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         foreach (var c in cases.Where(c => c.Index != _currentCase && (c.StopCount > 0 || c.WarnCount > 0)))
         {
             var index = c.Index;
-            var marks = all.Skip(c.From - 1).Take(c.To - c.From + 1)
+            var marks = all.Skip(c.From - _board.FirstKeypad).Take(c.To - c.From + 1)
                 .Where(s => s.Verdict is Verdict.Stop or Verdict.Warn)
                 .Select(s => new IssueMarkVm(s.Verdict == Verdict.Stop, s.KeyId.ToString(CultureInfo.InvariantCulture)))
                 .ToList();
@@ -685,7 +777,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         var outOfRange = _board.OutOfRangeIds;
         OutOfRangeText = outOfRange.Count == 0 ? ""
-            : $"登録した台数（{_board.KeypadCount}台）の外の番号から応答がありました：{string.Join("、", outOfRange.Take(10))}{(outOfRange.Count > 10 ? " ほか" : "")}。台数の設定かキーパッドの番号を確かめてください。";
+            : $"登録した番号（{_board.FirstKeypad}〜{_board.LastKeypad}）の外の番号から応答がありました：{string.Join("、", outOfRange.Take(10))}{(outOfRange.Count > 10 ? " ほか" : "")}。設定（最初の番号と台数）か、キーパッドの番号を確かめてください。";
 
         var sum = _board.Summary();
         RespondedText = sum.Responded.ToString(CultureInfo.InvariantCulture);

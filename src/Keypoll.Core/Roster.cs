@@ -38,9 +38,9 @@ public sealed class Roster
                 problems.Add($"{lineNo}行目：番号「{first}」が数字ではありません。");
                 continue;
             }
-            if (id is < 1 or > CheckBoard.MaxKeypads)
+            if (id is < 1 or > CheckBoard.MaxKeypadId)
             {
-                problems.Add($"{lineNo}行目：番号 {id} は 1 から {CheckBoard.MaxKeypads} の範囲の外です。");
+                problems.Add($"{lineNo}行目：番号 {id} は 1 から {CheckBoard.MaxKeypadId} の範囲の外です。");
                 continue;
             }
             var name = row.Count > 1 ? row[1].Trim() : "";

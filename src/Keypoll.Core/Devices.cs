@@ -46,6 +46,7 @@ public sealed class DeviceException : Exception
 public sealed class SimulatedDevice : IKeypadDevice
 {
     private readonly int _keypadCount;
+    private readonly int _firstKeypad;
     private readonly IReadOnlyDictionary<int, (double Volts, int Rf)?> _overrides;
     private readonly TimeSpan _interval;
     private readonly int _batch;
@@ -54,12 +55,15 @@ public sealed class SimulatedDevice : IKeypadDevice
     private readonly object _gate = new();
 
     /// <param name="keypadCount">応答する台数。</param>
-    /// <param name="overrides">番号ごとの上書き。値が null の番号は応答しない。</param>
+    /// <param name="overrides">何台目かごとの上書き（1 が最初の台）。値が null の台は応答しない。</param>
     /// <param name="interval">応答をまとめて返す間隔。</param>
     /// <param name="batch">1回に返す台数。</param>
+    /// <param name="firstKeypad">最初の台のキーパッド番号。</param>
     public SimulatedDevice(int keypadCount, IReadOnlyDictionary<int, (double Volts, int Rf)?>? overrides = null,
-        TimeSpan? interval = null, int batch = 40)
+        TimeSpan? interval = null, int batch = 40, int firstKeypad = 1)
     {
+        if (firstKeypad < 1) throw new ArgumentOutOfRangeException(nameof(firstKeypad));
+        _firstKeypad = firstKeypad;
         if (keypadCount < 1) throw new ArgumentOutOfRangeException(nameof(keypadCount));
         if (batch < 1) throw new ArgumentOutOfRangeException(nameof(batch));
         _keypadCount = keypadCount;
@@ -116,7 +120,7 @@ public sealed class SimulatedDevice : IKeypadDevice
         }
     }
 
-    /// <summary>番号から決まる架空の回答。毎回同じ結果になる。</summary>
+    /// <summary>何台目かから決まる架空の回答。毎回同じ結果になる。</summary>
     public static string SampleAnswer(Question q, int id)
     {
         // 選択肢の番号をキーパッドのボタンに直す（10番目の選択肢は「0」のボタン）
@@ -145,7 +149,7 @@ public sealed class SimulatedDevice : IKeypadDevice
         for (var id = from; id <= to; id++)
         {
             if (_overrides.TryGetValue(id, out var o) && o is null) continue; // 応答しない台は投票もしない
-            KeyPressed?.Invoke(new KeyPress(id, SampleAnswer(q, id), DateTimeOffset.Now));
+            KeyPressed?.Invoke(new KeyPress(_firstKeypad + id - 1, SampleAnswer(q, id), DateTimeOffset.Now));
         }
     }
 
@@ -198,13 +202,13 @@ public sealed class SimulatedDevice : IKeypadDevice
         if (_overrides.TryGetValue(id, out var o))
         {
             if (o is null) return; // 応答しない台
-            ReadingReceived?.Invoke(new KeypadReading(id, o.Value.Volts, o.Value.Rf, DateTimeOffset.Now));
+            ReadingReceived?.Invoke(new KeypadReading(_firstKeypad + id - 1, o.Value.Volts, o.Value.Rf, DateTimeOffset.Now));
             return;
         }
         // 番号から決まる値にして、毎回同じ結果になるようにする
         var volts = 2.62 + (id * 37 % 40) / 100.0;
         var rf = 46 + id * 53 % 48;
-        ReadingReceived?.Invoke(new KeypadReading(id, Math.Round(volts, 2), rf, DateTimeOffset.Now));
+        ReadingReceived?.Invoke(new KeypadReading(_firstKeypad + id - 1, Math.Round(volts, 2), rf, DateTimeOffset.Now));
     }
 
     public void Dispose()

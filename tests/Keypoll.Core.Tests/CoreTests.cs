@@ -222,7 +222,7 @@ public class RosterTests
     [Fact]
     public void 問題のある行は行番号つきで知らせて全体を断る()
     {
-        var (roster, problems) = Roster.Parse("番号,名前\n1,架空 太郎\n1,見本 次郎\nx,試験 花子\n1001,範囲 外\n5,\n");
+        var (roster, problems) = Roster.Parse("番号,名前\n1,架空 太郎\n1,見本 次郎\nx,試験 花子\n10000,範囲 外\n5,\n");
         Assert.Null(roster);
         Assert.Equal(4, problems.Count);
         Assert.Contains("3行目", problems[0]);

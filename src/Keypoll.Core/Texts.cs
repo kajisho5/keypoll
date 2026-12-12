@@ -52,7 +52,8 @@ public static class Texts
 /// <summary>チェック結果の CSV 書き出し。</summary>
 public static class CsvExport
 {
-    public static string Build(IEnumerable<KeypadState> states, Roster? roster = null)
+    /// <param name="firstKeypad">いちばん小さいキーパッドの番号。ケースの区切りは、ここから 100 台ごと。</param>
+    public static string Build(IEnumerable<KeypadState> states, Roster? roster = null, int firstKeypad = 1)
     {
         ArgumentNullException.ThrowIfNull(states);
         roster ??= Roster.Empty;
@@ -60,7 +61,7 @@ public static class CsvExport
         sb.Append("番号,名前,所属,ケース,判定,原因,電池(V),電波,受信時刻\r\n");
         foreach (var s in states)
         {
-            var caseFrom = (s.KeyId - 1) / CheckBoard.CaseSize * CheckBoard.CaseSize + 1;
+            var caseFrom = firstKeypad + (s.KeyId - firstKeypad) / CheckBoard.CaseSize * CheckBoard.CaseSize;
             var person = roster.Find(s.KeyId);
             sb.Append(s.KeyId.ToString(CultureInfo.InvariantCulture)).Append(',')
               .Append(Escape(person?.Name ?? "")).Append(',')
@@ -87,8 +88,8 @@ public static class CsvExport
     }
 
     /// <summary>Excel でそのまま開けるよう、BOM つき UTF-8 で書く。</summary>
-    public static void Write(string path, IEnumerable<KeypadState> states, Roster? roster = null)
+    public static void Write(string path, IEnumerable<KeypadState> states, Roster? roster = null, int firstKeypad = 1)
     {
-        File.WriteAllText(path, Build(states, roster), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        File.WriteAllText(path, Build(states, roster, firstKeypad), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 }
