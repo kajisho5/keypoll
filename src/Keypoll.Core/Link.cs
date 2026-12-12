@@ -204,6 +204,7 @@ public sealed class PollHost
     private readonly object _gate = new();
     private readonly object _handleGate = new();
     private readonly Func<int> _keypadCount;
+    private readonly Func<int> _firstKeypad;
     private readonly Func<bool> _deviceConnected;
     private readonly Func<DateTimeOffset> _now;
     private readonly List<PollRound> _history = [];
@@ -215,9 +216,10 @@ public sealed class PollHost
     /// <param name="startVoting">機器に投票の受け取りを始めさせる。できないときは <see cref="DeviceException"/> を投げる。</param>
     /// <param name="stopVoting">機器に投票の受け取りを止めさせる。</param>
     public PollHost(Func<int> keypadCount, Func<bool> deviceConnected, Func<DateTimeOffset>? now = null,
-        Action<Question>? startVoting = null, Action? stopVoting = null)
+        Action<Question>? startVoting = null, Action? stopVoting = null, Func<int>? firstKeypad = null)
     {
         _keypadCount = keypadCount;
+        _firstKeypad = firstKeypad ?? (() => 1);
         _deviceConnected = deviceConnected;
         _now = now ?? (() => DateTimeOffset.Now);
         _startVoting = startVoting;
@@ -336,7 +338,7 @@ public sealed class PollHost
                         current.Close(_now());
                         changed.Add(current);
                     }
-                    next = new PollRound(question, _history.Count(r => r.Question.Id == question.Id) + 1, _keypadCount());
+                    next = new PollRound(question, _history.Count(r => r.Question.Id == question.Id) + 1, _keypadCount(), _firstKeypad());
                     next.Open(_now());
                     _history.Add(next);
                     _current = next;

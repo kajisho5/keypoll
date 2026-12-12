@@ -1,12 +1,14 @@
 namespace Keypoll.Core;
 
 /// <summary>
-/// 全キーパッドの機器チェックの状態を持つ。番号は 1 から台数まで。
+/// 全キーパッドの機器チェックの状態を持つ。番号は「最初の番号」から台数ぶん（ふつうは 1 から）。
 /// 100台ごとを1ケースとして集計する。
 /// </summary>
 public sealed class CheckBoard
 {
     public const int MaxKeypads = 1000;
+    /// <summary>キーパッドの番号の上限。旧ソフトの現場では 1001 番から始まる組がある。</summary>
+    public const int MaxKeypadId = 9999;
     public const int CaseSize = 100;
 
     private readonly object _gate = new();
@@ -14,20 +16,37 @@ public sealed class CheckBoard
     private readonly HashSet<int> _outOfRange = [];
     private Thresholds _thresholds;
 
-    public CheckBoard(int keypadCount, Thresholds thresholds)
+    public CheckBoard(int keypadCount, Thresholds thresholds, int firstKeypad = 1)
     {
-        if (keypadCount is < 1 or > MaxKeypads)
+        if (RangeProblem(firstKeypad, keypadCount) is { } problem)
         {
-            throw new ArgumentOutOfRangeException(nameof(keypadCount), keypadCount, $"台数は 1 から {MaxKeypads} の間にしてください。");
+            throw new ArgumentOutOfRangeException(nameof(firstKeypad), firstKeypad, problem);
         }
         ArgumentNullException.ThrowIfNull(thresholds);
         _thresholds = thresholds;
+        FirstKeypad = firstKeypad;
         _states = new KeypadState[keypadCount];
         for (var i = 0; i < keypadCount; i++)
         {
-            _states[i] = new KeypadState(i + 1, Verdict.NotChecked, Cause.None, null);
+            _states[i] = new KeypadState(firstKeypad + i, Verdict.NotChecked, Cause.None, null);
         }
     }
+
+    /// <summary>最初の番号と台数の組み合わせが使えるかを確かめる。だめなら理由を返す。</summary>
+    public static string? RangeProblem(int firstKeypad, int keypadCount)
+    {
+        if (keypadCount is < 1 or > MaxKeypads) return $"台数は 1 から {MaxKeypads} の間で入れてください。";
+        if (firstKeypad < 1 || firstKeypad + keypadCount - 1 > MaxKeypadId)
+            return $"キーパッドの番号は 1 から {MaxKeypadId} の間に収まるようにしてください（最初の番号と台数を確かめてください）。";
+        return null;
+    }
+
+    /// <summary>いちばん小さいキーパッドの番号。</summary>
+    public int FirstKeypad { get; }
+    /// <summary>いちばん大きいキーパッドの番号。</summary>
+    public int LastKeypad => FirstKeypad + _states.Length - 1;
+    /// <summary>その番号が、登録した範囲の中か。</summary>
+    public bool Contains(int keyId) => keyId >= FirstKeypad && keyId <= LastKeypad;
 
     public int KeypadCount => _states.Length;
     public int CaseCount => (KeypadCount + CaseSize - 1) / CaseSize;
@@ -46,7 +65,7 @@ public sealed class CheckBoard
         {
             for (var i = 0; i < _states.Length; i++)
             {
-                _states[i] = new KeypadState(i + 1, Verdict.Waiting, Cause.None, null);
+                _states[i] = new KeypadState(FirstKeypad + i, Verdict.Waiting, Cause.None, null);
             }
             _outOfRange.Clear();
             IsChecking = true;
@@ -61,7 +80,7 @@ public sealed class CheckBoard
             var (from, to) = CaseRange(caseIndex);
             for (var id = from; id <= to; id++)
             {
-                _states[id - 1] = new KeypadState(id, Verdict.Waiting, Cause.None, null);
+                _states[id - FirstKeypad] = new KeypadState(id, Verdict.Waiting, Cause.None, null);
             }
             IsChecking = true;
         }
@@ -78,13 +97,13 @@ public sealed class CheckBoard
             {
                 return false;
             }
-            if (reading.KeyId < 1 || reading.KeyId > _states.Length)
+            if (!Contains(reading.KeyId))
             {
                 _outOfRange.Add(reading.KeyId);
                 return false;
             }
             var (verdict, cause) = Judge.Evaluate(reading, _thresholds);
-            _states[reading.KeyId - 1] = new KeypadState(reading.KeyId, verdict, cause, reading);
+            _states[reading.KeyId - FirstKeypad] = new KeypadState(reading.KeyId, verdict, cause, reading);
             return true;
         }
     }
@@ -129,8 +148,8 @@ public sealed class CheckBoard
         {
             throw new ArgumentOutOfRangeException(nameof(caseIndex), caseIndex, "そのケースはありません。");
         }
-        var from = caseIndex * CaseSize + 1;
-        return (from, Math.Min(from + CaseSize - 1, KeypadCount));
+        var from = FirstKeypad + caseIndex * CaseSize;
+        return (from, Math.Min(from + CaseSize - 1, LastKeypad));
     }
 
     public IReadOnlyList<KeypadState> CaseStates(int caseIndex)
@@ -138,7 +157,7 @@ public sealed class CheckBoard
         lock (_gate)
         {
             var (from, to) = CaseRange(caseIndex);
-            return _states[(from - 1)..to];
+            return _states[(from - FirstKeypad)..(to - FirstKeypad + 1)];
         }
     }
 
@@ -155,7 +174,7 @@ public sealed class CheckBoard
             for (var c = 0; c < CaseCount; c++)
             {
                 var (from, to) = CaseRange(c);
-                var slice = _states.AsSpan(from - 1, to - from + 1);
+                var slice = _states.AsSpan(from - FirstKeypad, to - from + 1);
                 int stop = 0, warn = 0, waiting = 0;
                 foreach (var s in slice)
                 {

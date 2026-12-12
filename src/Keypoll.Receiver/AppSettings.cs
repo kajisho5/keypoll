@@ -8,6 +8,10 @@ namespace Keypoll.Receiver;
 public sealed record AppSettings
 {
     public int KeypadCount { get; init; } = 100;
+    /// <summary>いちばん小さいキーパッドの番号。ふつうは 1。2組目の機材は 1001 から始まる物がある。</summary>
+    public int FirstKeypad { get; init; } = 1;
+    /// <summary>覚えてある機材の組。設定の画面で選ぶと、受信機とキーパッドの値がまとめて入る。</summary>
+    public IReadOnlyList<EquipmentKit> Kits { get; init; } = EquipmentKit.Defaults;
     public int BaseId { get; init; } = 1;
     /// <summary>true のとき練習モード（架空のデータ）。</summary>
     public bool Practice { get; init; } = true;
@@ -33,8 +37,14 @@ public sealed record AppSettings
     /// <summary>値が使える範囲かを確かめる。だめなら理由を返す。</summary>
     public string? Validate()
     {
-        if (KeypadCount is < 1 or > CheckBoard.MaxKeypads) return $"台数は 1 から {CheckBoard.MaxKeypads} の間で入れてください。";
-        if (BaseId is < 1 or > 32) return "受信機の番号は 1 から 32 の間で入れてください。";
+        if (CheckBoard.RangeProblem(FirstKeypad, KeypadCount) is { } rangeProblem) return rangeProblem;
+        if (BaseId is < 1 or > EquipmentKit.MaxBaseId) return $"受信機の番号は 1 から {EquipmentKit.MaxBaseId} の間で入れてください。";
+        if (Kits is null || Kits.Count > EquipmentKit.MaxKits) return "機材の組の一覧が読めません。";
+        foreach (var kit in Kits)
+        {
+            if (kit is null) return "機材の組の一覧が読めません。";
+            if (kit.Validate() is { } kitProblem) return $"機材の組「{kit.Name}」：{kitProblem}";
+        }
         if (BatteryWarnVolts is < 0.5 or > 5 || BatteryStopVolts is < 0.5 or > 5) return "電池の電圧は 0.5 から 5 の間で入れてください。";
         if (ConnectionMode is not (ReceiverConnection.Usb or ReceiverConnection.Network)) return "受信機とのつなぎ方は、USB か LAN を選んでください。";
         if (ConnectionMode == ReceiverConnection.Network && !Practice && ReceiverConnection.ValidateAddress(NetworkAddress) is { } addressProblem) return addressProblem;

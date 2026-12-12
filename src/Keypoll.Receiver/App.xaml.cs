@@ -17,7 +17,7 @@ public partial class App : Application
         var shot = ArgValue(e.Args, "--screenshot");
         if (shot is not null)
         {
-            RunScreenshot(shot, ArgValue(e.Args, "--scenario") ?? "alert", int.Parse(ArgValue(e.Args, "--count") ?? "1000"));
+            RunScreenshot(shot, ArgValue(e.Args, "--scenario") ?? "alert", int.Parse(ArgValue(e.Args, "--count") ?? "1000"), int.Parse(ArgValue(e.Args, "--first") ?? "1"));
             return;
         }
 
@@ -118,18 +118,19 @@ public partial class App : Application
     /// 練習用のデータで画面を描き、画像に保存して終了する。
     /// 自動ビルドの中で見た目を確かめるために使う。
     /// </summary>
-    private void RunScreenshot(string path, string scenario, int count)
+    private void RunScreenshot(string path, string scenario, int count, int first)
     {
         var overrides = scenario == "normal" ? new Dictionary<int, (double, int)?>() : SimulatedDevice.SampleIssues;
-        var settings = new AppSettings { KeypadCount = count, Practice = true };
+        var settings = new AppSettings { KeypadCount = count, FirstKeypad = first, Practice = true };
+        if (settings.Validate() is { } problem) throw new ArgumentException(problem);
         var vm = new MainViewModel(settings, null, Dispatcher, overrides);
         if (scenario == "alert")
         {
             // 架空の名前。名簿があるときの見え方を確かめる
             vm.SetRoster(new Roster([
-                new RosterEntry(12, "架空 太郎", "営業部"),
-                new RosterEntry(81, "見本 次郎", ""),
-                new RosterEntry(37, "試験 花子", "総務部 企画課 イベント運営担当"),
+                new RosterEntry(first + 11, "架空 太郎", "営業部"),
+                new RosterEntry(first + 80, "見本 次郎", ""),
+                new RosterEntry(first + 36, "試験 花子", "総務部 企画課 イベント運営担当"),
             ]));
         }
         var window = new MainWindow(vm) { Width = 1296, Height = 940, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0 };

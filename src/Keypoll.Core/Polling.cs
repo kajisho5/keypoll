@@ -105,16 +105,20 @@ public sealed class PollRound
     private readonly List<(KeyPress Press, bool Valid)> _log = [];
     private readonly Dictionary<int, KeyPress> _effective = [];
 
-    public PollRound(Question question, int round, int keypadCount)
+    public PollRound(Question question, int round, int keypadCount, int firstKeypad = 1)
     {
         ArgumentNullException.ThrowIfNull(question);
         if (question.Validate() is { } problem) throw new ArgumentException(problem, nameof(question));
         if (round < 1) throw new ArgumentOutOfRangeException(nameof(round));
-        if (keypadCount is < 1 or > CheckBoard.MaxKeypads) throw new ArgumentOutOfRangeException(nameof(keypadCount));
+        if (CheckBoard.RangeProblem(firstKeypad, keypadCount) is { } range) throw new ArgumentOutOfRangeException(nameof(keypadCount), range);
         Question = question;
         Round = round;
         KeypadCount = keypadCount;
+        FirstKeypad = firstKeypad;
     }
+
+    /// <summary>いちばん小さいキーパッドの番号（ふつうは 1）。</summary>
+    public int FirstKeypad { get; }
 
     public Question Question { get; }
     public int Round { get; }
@@ -149,7 +153,7 @@ public sealed class PollRound
         lock (_gate)
         {
             if (!IsOpen) return AcceptResult.RejectedClosed;
-            if (press.KeyId < 1 || press.KeyId > KeypadCount)
+            if (press.KeyId < FirstKeypad || press.KeyId > FirstKeypad + KeypadCount - 1)
             {
                 _log.Add((press, false));
                 return AcceptResult.RejectedUnknownKeypad;

@@ -32,7 +32,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            CsvExport.Write(dialog.FileName, _vm.AllStates(), _vm.Roster);
+            CsvExport.Write(dialog.FileName, _vm.AllStates(), _vm.Roster, _vm.FirstKeypad);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

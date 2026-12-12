@@ -195,10 +195,43 @@
         <Border Grid.Row="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Edge}" BorderThickness="1" Margin="16,12,16,0" Padding="16,12"
                 Visibility="{Binding SettingsOpen, Converter={StaticResource Show}}">
             <StackPanel>
+                <!-- 機材の組 -->
+                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,0,0,1" Margin="0,0,0,12" Padding="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Caption}" Text="機材の組（押すと、受信機とキーパッドの値が下の欄に入ります）" Margin="0,0,0,4" />
+                        <ItemsControl ItemsSource="{Binding Kits}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource Key}" Content="{Binding Label}" Command="{Binding Pick}" Margin="0,0,6,6" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <WrapPanel>
+                            <StackPanel Margin="0,0,8,0">
+                                <TextBlock Style="{StaticResource Caption}" Text="組の名前" Margin="0,0,0,4" />
+                                <TextBox Style="{StaticResource Field}" Width="220" MaxLength="20"
+                                         Text="{Binding KitNameInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                            <Button Style="{StaticResource Key}" Content="下の欄の値を、この名前の組として覚える" Command="{Binding SaveKitCommand}" VerticalAlignment="Bottom" Margin="0,0,6,0" />
+                            <Button Style="{StaticResource Key}" Content="この名前の組を消す" Command="{Binding DeleteKitCommand}" VerticalAlignment="Bottom" />
+                        </WrapPanel>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" Text="{Binding KitNote}"
+                                   Visibility="{Binding HasKitNote, Converter={StaticResource Show}}" />
+                    </StackPanel>
+                </Border>
                 <WrapPanel>
                     <StackPanel Margin="0,0,24,8">
                         <TextBlock Style="{StaticResource Caption}" Text="キーパッドの台数（1〜1000）" Margin="0,0,0,4" />
                         <TextBox Style="{StaticResource Field}" Text="{Binding CountInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,24,8">
+                        <TextBlock Style="{StaticResource Caption}" Text="キーパッドの最初の番号（ふつうは 1）" Margin="0,0,0,4" />
+                        <TextBox Style="{StaticResource Field}" MaxLength="4" Text="{Binding FirstInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
                     </StackPanel>
                     <StackPanel Margin="0,0,24,8">
                         <TextBlock Style="{StaticResource Caption}" Text="「注意」にする電池の電圧（V未満）" Margin="0,0,0,4" />
