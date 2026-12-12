@@ -32,12 +32,22 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            CsvExport.Write(dialog.FileName, _vm.AllStates());
+            CsvExport.Write(dialog.FileName, _vm.AllStates(), _vm.Roster);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _vm.ErrorText = $"書き出せませんでした。ファイルがほかのソフトで開かれていないか確かめてください。（{ex.Message}）";
         }
+    }
+
+    private void ImportRoster_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "名簿を読み込む（列は 番号,名前,所属）",
+            Filter = "CSV ファイル (*.csv)|*.csv|すべてのファイル (*.*)|*.*",
+        };
+        if (dialog.ShowDialog(this) == true) _vm.ImportRoster(dialog.FileName);
     }
 
     private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
