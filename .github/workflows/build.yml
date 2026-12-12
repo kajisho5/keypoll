@@ -117,7 +117,18 @@ jobs:
           Invoke-Keypoll "--install-addin"
           if ((Get-ItemProperty $addin).LoadBehavior -ne 3) { throw "PowerPoint のアドイン一覧に、起動時に読み込む指定で入っていません" }
           foreach ($h in $hosts) {
-            if (-not (Test-AddIn $h)) { throw "アドインを呼び出せませんでした: $h" }
+            if (-not (Test-AddIn $h)) {
+              # 原因を調べるための記録
+              reg query $clsid /s /reg:64
+              Get-ChildItem "$env:APPDATA\keypoll\addin" | Format-List FullName, Length
+              & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command {
+                try { [Activator]::CreateInstance([Type]::GetTypeFromProgID("Keypoll.PowerPointAddIn")) | Out-Null; "activation ok" }
+                catch { $e = $_.Exception; while ($e) { "$($e.GetType().FullName): $($e.Message)"; if ($e.FusionLog) { $e.FusionLog }; if ($e.FileName) { "file: $($e.FileName)" }; $e = $e.InnerException } }
+                try { $a = [Reflection.Assembly]::LoadFrom("$env:APPDATA\keypoll\addin\Keypoll.PowerPointAddIn.dll"); $a.FullName; $a.GetTypes() | ForEach-Object { $_.FullName } }
+                catch { $e = $_.Exception; "$($e.GetType().FullName): $($e.Message)"; if ($e.LoaderExceptions) { $e.LoaderExceptions | ForEach-Object { $_.Message } } }
+              }
+              throw "アドインを呼び出せませんでした: $h"
+            }
           }
 
           Invoke-Keypoll "--remove-addin"
