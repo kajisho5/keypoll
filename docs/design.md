@@ -55,7 +55,7 @@ PULSE への追加ではなく別リポにする。Windows 専用で USB 機器�
 
 ### 未確認・不明
 
-- 通信部品の設定の数字の意味（`OptionsMode` `StartMode` `SecrecyMode` `PromptMode` `LessEnabled`）、キーパッドが送る `KeyValue` の形、`Start()` `Stop()` の返事の意味。機能の名前、引数、番号は、利用者から受け取った旧ソフトのインストーラーの `Interop.SunVote.dll` の宣言で確かめた（`BaseConnection.Open(Mode, BaseIDs)`、`BaseIP`、`Choices` `Number` `SignIn` の `Start()` `Stop()` と出来事 `KeyStatus(BaseTag, KeyID, KeyValue, KeyTime)`）。旧ソフトの利用許諾が逆コンパイルと解析を禁じているため、プログラムの中身は読んでいない。メーカーの SDK は問い合わせ制（[SunVote の SDK の案内](https://www.sunvote.com.cn/software-636.html)）。
+- 複数選んだときにキーパッドが送る `KeyValue` の形、`Start()` `Stop()` の返事の意味、`SecrecyMode` `PromptMode` の意味。機能の名前、引数、番号は、利用者から受け取った旧ソフトのインストーラーの `Interop.SunVote.dll` の宣言で確かめた（`BaseConnection.Open(Mode, BaseIDs)`、`BaseIP`、`Choices` `Number` `SignIn` の `Start()` `Stop()` と出来事 `KeyStatus(BaseTag, KeyID, KeyValue, KeyTime)`）。設定に入れる値（`OptionsMode` は 0=英字、1=数字。`StartMode=1`。複数選ぶ質問は `Number` で受ける）と、状態の数字の読み方は、利用者の判断で旧ソフトのプログラムを読んで確かめた（販売元の会社はもう無い、と利用者から聞いた）。メーカーの SDK は問い合わせ制（[SunVote の SDK の案内](https://www.sunvote.com.cn/software-636.html)）。
 - LAN 接続の実機での動き。バージョン 0.8.0 で、`BaseIP` に受信機の IP アドレスを入れてから `Open(2, 受信機の番号)` を呼ぶ形に直した。旧ソフトに付いてくる設定（`BaseList.ini`）の初期値は、受信機の番号 1、チャンネル 2、アドレス 200.200.100.251。利用者の本番機の値は未確認。利用者の受信機は1台で、PC と LAN ケーブルで直結（利用者の説明）。
 
 - 今の Windows 11 と Microsoft 365 で旧ソフトが動くかどうか

@@ -8,7 +8,7 @@ namespace Keypoll.Receiver;
 /// SunVote 社の通信部品（PC に登録済みの COM 部品）を通して実機の受信機につなぐ。
 /// 部品そのものはこのソフトに含めない。旧ソフトが入っている PC で動く。
 /// 注意：実機での動作は未確認。呼び出しの形（機能の名前、引数、番号）は部品の定義から読み取ったもの。
-/// 定義に無いこと（設定の数字の意味、キーパッドが送ってくる文字の形）は決めつけず、初期値のまま使って記録に残す。
+/// 設定に入れる値と、状態の数字の読み方は、旧ソフトが通信部品を呼んでいる所と同じにしてある。
 /// </summary>
 public sealed class SunVoteDevice : IKeypadDevice
 {
@@ -92,34 +92,39 @@ public sealed class SunVoteDevice : IKeypadDevice
             Delegate handler;
             switch (question.Kind)
             {
+                // 設定の値は、旧ソフトが同じ種類の質問で入れている値に合わせてある
                 case QuestionKind.SingleChoice:
-                case QuestionKind.MultiChoice:
                     voting = Create(ClsidChoices);
                     events = IidChoicesEvents;
                     handler = _onAnswer;
                     SetProperty(voting, "BaseConnection", _connection);
-                    // 選択肢の数と、選べる数。ほかの設定（表示の形、変更の可否、記名など）は数字の意味が未確認のため、初期値のまま
-                    var selectable = question.Kind == QuestionKind.MultiChoice ? question.MaxSelections : 1;
+                    SetProperty(voting, "ModifyMode", 1);  // 旧ソフトの標準（「最初の答えだけ使う」を選んでいないとき）
+                    SetProperty(voting, "OptionsMode", 1); // 数字で答える（0 は英字）
+                    SetProperty(voting, "LessEnabled", 0);
                     SetProperty(voting, "Options", question.ChoiceCount);
-                    SetProperty(voting, "OptionalN", selectable);
-                    _log.Write($"投票の受け取りを準備（Choices） 選択肢={question.ChoiceCount} 選べる数={selectable}"
-                        + $" 初期値のままの設定: OptionsMode={Read(voting, "OptionsMode")} ModifyMode={Read(voting, "ModifyMode")} SecrecyMode={Read(voting, "SecrecyMode")}"
-                        + $" LessEnabled={Read(voting, "LessEnabled")} StartMode={Read(voting, "StartMode")} PromptMode={Read(voting, "PromptMode")}");
+                    SetProperty(voting, "OptionalN", 1);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write($"投票の受け取りを準備（Choices） 選択肢={question.ChoiceCount}");
                     break;
+                case QuestionKind.MultiChoice: // 旧ソフトは、複数選ぶ質問も数字入力の機能で受けている
                 case QuestionKind.Number:
                     voting = Create(ClsidNumber);
                     events = IidNumberEvents;
                     handler = _onAnswer;
                     SetProperty(voting, "BaseConnection", _connection);
-                    _log.Write($"投票の受け取りを準備（Number） 初期値のままの設定: Mode={Read(voting, "Mode")} ModifyMode={Read(voting, "ModifyMode")}"
-                        + $" SecrecyMode={Read(voting, "SecrecyMode")} Min={Read(voting, "Min")} Max={Read(voting, "Max")} Decimal={Read(voting, "Decimal")} StartMode={Read(voting, "StartMode")}");
+                    SetProperty(voting, "Mode", 0);
+                    SetProperty(voting, "ModifyMode", 1);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write($"投票の受け取りを準備（Number） 質問の種類={question.Kind}");
                     break;
                 case QuestionKind.Attendance:
                     voting = Create(ClsidSignIn);
                     events = IidSignInEvents;
                     handler = _onSignIn;
                     SetProperty(voting, "BaseConnection", _connection);
-                    _log.Write($"投票の受け取りを準備（SignIn） 初期値のままの設定: Mode={Read(voting, "Mode")} StartMode={Read(voting, "StartMode")}");
+                    SetProperty(voting, "Mode", 0);
+                    SetProperty(voting, "StartMode", 1);
+                    _log.Write("投票の受け取りを準備（SignIn）");
                     break;
                 default:
                     throw new DeviceException($"この種類の質問は、実機ではまだ受け付けられません。（{question.Kind}）");
@@ -199,6 +204,7 @@ public sealed class SunVoteDevice : IKeypadDevice
             var monitor = Create(ClsidHardwareMonitor);
             SetProperty(monitor, "BaseConnection", connection);
             ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+            SetProperty(connection, "ProtocolType", 0); // 旧ソフトと同じ値
             if (IsNetwork) SetProperty(connection, "BaseIP", _address);
             Invoke(connection, "Open", _mode, target);
             _connection = connection;
@@ -242,8 +248,17 @@ public sealed class SunVoteDevice : IKeypadDevice
     private void OnBaseOnLine(int baseId, int baseState)
     {
         _log.Write($"BaseOnLine 受信機番号={baseId} 状態={baseState}");
-        // 状態の数字の意味は実機で未確認。0 以外を「つながっている」として扱う。
-        ConnectionChanged?.Invoke(baseState != 0, $"受信機 {baseId}番（状態 {baseState}）");
+        // 旧ソフトの読み方：1 がつながった、0 が切れた、-1 がつなぎ方の間違い、-2 が受信機の間違い、-3 が差し込み口の間違い
+        var reason = baseState switch
+        {
+            1 => "つながりました",
+            0 => "切れています",
+            -1 => "つなぎ方（USB か LAN か）が合っていません",
+            -2 => "受信機が見つかりません。受信機の番号とアドレスを確かめてください",
+            -3 => "PC の差し込み口を開けません",
+            _ => $"状態 {baseState}",
+        };
+        ConnectionChanged?.Invoke(baseState == 1, $"受信機 {baseId}番（{reason}）");
     }
 
     private void OnKeyStatus(string baseTag, int keyId, int inputStatus, int chargeStatus, double batteryVoltage, int rfIntensity)
@@ -264,21 +279,6 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     private static object? Call(object target, string name) =>
         target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, [], System.Globalization.CultureInfo.InvariantCulture);
-
-    /// <summary>記録に残すために設定の今の値を読む。読めなければ理由を返す（読めないことで受付を止めない）。</summary>
-    private static string Read(object target, string name)
-    {
-        try
-        {
-            var value = target.GetType().InvokeMember(name, BindingFlags.GetProperty, null, target, [], System.Globalization.CultureInfo.InvariantCulture);
-            return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
-        }
-        catch (Exception ex) when (IsVendorFailure(ex))
-        {
-            var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
-            return $"(読めない 0x{inner.HResult:X8})";
-        }
-    }
 
     private static void Invoke(object target, string name, params object[] args) =>
         target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, args, System.Globalization.CultureInfo.InvariantCulture);
