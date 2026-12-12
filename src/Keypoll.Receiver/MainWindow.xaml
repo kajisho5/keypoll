@@ -220,11 +220,13 @@
                         <TextBox Style="{StaticResource Field}" Text="{Binding BaseIdInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
                     </StackPanel>
                 </WrapPanel>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,4" Text="{Binding VendorText}" />
                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
                            Text="実機との通信はまだ確認できていません。実機につないだときのやり取りは記録ファイルに残ります。" />
                 <StackPanel Orientation="Horizontal">
                     <Button Style="{StaticResource PrimaryKey}" Content="この設定にする" Command="{Binding ApplySettingsCommand}" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="やめる" Command="{Binding ToggleSettingsCommand}" Margin="0,0,6,0" />
+                    <Button Style="{StaticResource Key}" Content="旧ソフトのインストーラーから通信部品を取り込む" Click="ImportVendor_Click" Margin="0,0,6,0" />
                     <Button Style="{StaticResource Key}" Content="記録ファイルの場所を開く" Click="OpenLogFolder_Click" />
                 </StackPanel>
             </StackPanel>

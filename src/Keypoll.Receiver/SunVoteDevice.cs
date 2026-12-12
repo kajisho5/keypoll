@@ -26,15 +26,18 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     private readonly int _baseId;
     private readonly CommLog _log;
+    private readonly string? _vendorFolder;
     private readonly BaseOnLineHandler _onBase;
     private readonly KeyStatusHandler _onKey;
     private object? _connection;
     private object? _monitor;
 
-    public SunVoteDevice(int baseId, CommLog log)
+    /// <param name="vendorFolder">通信部品（SunVote.dll）があるフォルダ。null なら PC に登録済みの部品を使う。</param>
+    public SunVoteDevice(int baseId, CommLog log, string? vendorFolder = null)
     {
         _baseId = baseId;
         _log = log;
+        _vendorFolder = vendorFolder;
         _onBase = OnBaseOnLine;
         _onKey = OnKeyStatus;
     }
@@ -50,7 +53,7 @@ public sealed class SunVoteDevice : IKeypadDevice
         if (_connection is not null) return;
         try
         {
-            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類=USB({ModeUsb})");
+            _log.Write($"接続を開始 受信機番号={_baseId} 接続の種類=USB({ModeUsb}) 通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
             var connection = Create(ClsidBaseConnection);
             ComEventsHelper.Combine(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
             var monitor = Create(ClsidHardwareMonitor);
@@ -66,7 +69,13 @@ public sealed class SunVoteDevice : IKeypadDevice
             _log.Write($"通信部品が未登録 {ex.Message}");
             throw new DeviceException("通信部品（SunVote）がこの PC に登録されていません。旧ソフト PowerCom Elite が入っている PC で実行してください。", ex);
         }
-        catch (Exception ex) when (ex is COMException or TargetInvocationException or MissingMethodException or InvalidCastException)
+        catch (DeviceException ex)
+        {
+            _log.Write($"接続に失敗 {ex.Message}");
+            throw;
+        }
+        catch (Exception ex) when (ex is COMException or TargetInvocationException or MissingMethodException or InvalidCastException
+                                       or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
             var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
             _log.Write($"接続に失敗 {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
@@ -101,8 +110,9 @@ public sealed class SunVoteDevice : IKeypadDevice
         ReadingReceived?.Invoke(new KeypadReading(keyId, batteryVoltage, rfIntensity, DateTimeOffset.Now));
     }
 
-    private static object Create(Guid clsid)
+    private object Create(Guid clsid)
     {
+        if (_vendorFolder is not null) return VendorLibrary.Create(_vendorFolder, clsid);
         var type = Type.GetTypeFromCLSID(clsid, throwOnError: true)!;
         return Activator.CreateInstance(type) ?? throw new DeviceException("通信部品を作れませんでした。");
     }

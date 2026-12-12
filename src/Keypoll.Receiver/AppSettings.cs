@@ -13,6 +13,8 @@ public sealed record AppSettings
     public bool Practice { get; init; } = true;
     public double BatteryWarnVolts { get; init; } = 2.3;
     public double BatteryStopVolts { get; init; } = 2.0;
+    /// <summary>旧ソフトのインストーラーから取り出した通信部品のフォルダ。null なら PC に登録済みの部品を使う。</summary>
+    public string? VendorFolder { get; init; }
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "keypoll");
