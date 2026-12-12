@@ -232,6 +232,12 @@ public sealed class PollHost
     public event Action<PollRound>? RoundChanged;
 
     /// <summary>これまでの受付のすべて（古い順）。</summary>
+    /// <summary>今、投票を受け付けている。</summary>
+    public bool IsAccepting
+    {
+        get { lock (_gate) { return _current is { IsOpen: true }; } }
+    }
+
     public IReadOnlyList<PollRound> History()
     {
         lock (_gate) { return [.. _history]; }

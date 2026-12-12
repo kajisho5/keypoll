@@ -178,6 +178,17 @@ public class PollHostAndLinkTests
     }
 
     [Fact]
+    public void 受付中かどうかを答える()
+    {
+        var host = new PollHost(() => 10, () => true);
+        Assert.False(host.IsAccepting);
+        Assert.True(host.Handle(new LinkRequest { Type = "start", Question = Single }).Ok);
+        Assert.True(host.IsAccepting);
+        Assert.True(host.Handle(new LinkRequest { Type = "close" }).Ok);
+        Assert.False(host.IsAccepting);
+    }
+
+    [Fact]
     public void 練習用の機器の投票が集計に入る()
     {
         using var device = new SimulatedDevice(40, SimulatedDevice.SampleIssues);
