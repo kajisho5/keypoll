@@ -85,6 +85,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private bool _practiceInput, _networkInput, _lanInput;
     private string _lanPortInput = "", _lanKeyInput = "", _lanText = "";
     private LanLinkServer? _lanServer;
+    private readonly VoteJournal _journal = new();
+    private bool _journalFailed;
     private Roster _roster = Roster.Empty;
     private readonly PollHost _pollHost;
     private readonly LinkServer _linkServer;
@@ -100,6 +102,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         // パワポ用アドインからの頼みごとを受ける窓口。機器は設定で入れ替わるので、その時点の機器に渡す
         _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
             startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting());
+        _pollHost.Submitted += (round, press, result) => Journal(() => _journal.Press(_settings.Practice, round, press, result));
+        _pollHost.RoundChanged += round =>
+        {
+            Journal(() => _journal.Round(_settings.Practice, round));
+            _dispatcher.BeginInvoke(() => Raise(nameof(CanExportVotes)));
+        };
         (_board, _device) = Build(settings);
         _linkServer = new LinkServer(_pollHost.Handle);
         _linkServer.Start();
@@ -346,6 +354,39 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public Roster Roster => _roster;
+
+    /// <summary>投票を1回でも受け付けていれば、結果を書き出せる。</summary>
+    public bool CanExportVotes => _pollHost.History().Count > 0;
+
+    /// <summary>投票の集計と、台ごとの回答を書き出す。知らせる文を返す。</summary>
+    public void ExportVotes(string path)
+    {
+        try
+        {
+            var answers = PollExport.Write(path, _pollHost.History(), _roster);
+            ErrorText = "";
+            ReportText = $"投票の結果を書き出しました：{path}（集計）、{answers}（台ごとの回答）";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            ErrorText = $"書き出せませんでした。ファイルがほかのソフトで開かれていないか確かめてください。（{ex.Message}）";
+        }
+    }
+
+    /// <summary>届いた入力の記録。書けなくても投票は止めないが、黙ってもいない（最初の1回だけ画面に出す）。</summary>
+    private void Journal(Action write)
+    {
+        try
+        {
+            write();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            if (_journalFailed) return;
+            _journalFailed = true;
+            _dispatcher.BeginInvoke(() => ErrorText = $"届いた入力の記録をファイルに書けていません。集計は続いています。場所：{VoteJournal.Folder}（{ex.Message}）");
+        }
+    }
     public string RosterText => _roster.Count == 0 ? "名簿なし（番号だけで表示）" : $"名簿 {_roster.Count}人";
 
     private static string RosterPath => System.IO.Path.Combine(AppSettings.Folder, "roster.csv");

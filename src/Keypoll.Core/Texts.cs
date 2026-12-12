@@ -80,7 +80,7 @@ public static class CsvExport
     /// 欄を CSV 用に整える。カンマ・引用符・改行があれば引用符で囲む。
     /// 表計算ソフトが式として実行しないよう、式の始まりの記号には前に ' を付ける。
     /// </summary>
-    private static string Escape(string value)
+    internal static string Escape(string value)
     {
         if (value.Length > 0 && value[0] is '=' or '+' or '-' or '@') value = "'" + value;
         return value.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;

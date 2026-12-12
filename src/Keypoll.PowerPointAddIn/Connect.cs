@@ -600,7 +600,7 @@ namespace Keypoll.PowerPointAddIn
             // 前の結果の棒が残っていれば消してから始める
             KeepBarColors(slide);
             ClearDrawn(slide);
-            var failure = StartVoting(spec, false);
+            var failure = StartVoting(spec, false, slide);
             if (failure != null) throw new UserProblem(failure);
         }
 
@@ -634,12 +634,12 @@ namespace Keypoll.PowerPointAddIn
         /// join が true なら、同じ質問がもう受付中のときはやり直さずにそのまま使う（送りのボタンで始めるとき）。
         /// バックアップ（見るだけ）のときは、何も始めずに、メイン PC の受付を見るだけにする。
         /// </summary>
-        private string StartVoting(QuestionSpec spec, bool join)
+        private string StartVoting(QuestionSpec spec, bool join, object slide)
         {
             _generation++;
             StopFollowing();
             if (WatchOnly) return StartWatching(spec);
-            var reply = LinkPipe.Send(spec.ToStartJson(join));
+            var reply = LinkPipe.Send(spec.ToStartJson(join, TitleOf(slide)));
             if (!reply.Ok)
             {
                 _activeId = null;
@@ -655,6 +655,15 @@ namespace Keypoll.PowerPointAddIn
             ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture), false);
             if (_timer != null) _timer.Start();
             return null;
+        }
+
+        /// <summary>スライドの題名（質問文として、結果の書き出しに載せる）。題名が無ければ空。</summary>
+        private static string TitleOf(object slide)
+        {
+            dynamic s = slide;
+            if ((int)s.Shapes.HasTitle == MsoFalse) return "";
+            var text = (string)s.Shapes.Title.TextFrame.TextRange.Text ?? "";
+            return text.Replace('\r', ' ').Replace('\n', ' ').Replace('\v', ' ').Trim();
         }
 
         /// <summary>
@@ -910,7 +919,7 @@ namespace Keypoll.PowerPointAddIn
                     }
                     KeepBarColors(slide);
                     ClearDrawn(slide);
-                    StartVoting(spec, true);
+                    StartVoting(spec, true, slide);
                 }
                 else if (step == QuestionSpec.StepShow)
                 {
@@ -1050,7 +1059,7 @@ namespace Keypoll.PowerPointAddIn
                 if (Tag(slide, QuestionSpec.TagStep).Length == 0)
                 {
                     // 段取りの入っていない質問（前のバージョンで作った物）は、入ったらすぐ受付を始める
-                    StartVoting(spec, true); // うまくいかないときの知らせは StartVoting の中で出している
+                    StartVoting(spec, true, slide); // うまくいかないときの知らせは StartVoting の中で出している
                     return;
                 }
                 // ボタンで受付を始める質問。このスライドショーで締め切った結果があれば出し直し、

@@ -223,6 +223,11 @@ public sealed class PollHost
         _stopVoting = stopVoting;
     }
 
+    /// <summary>キーパッドの入力が1つ届いた（受付中のときだけ。受け付けなかった物も含む）。記録を残すために使う。</summary>
+    public event Action<PollRound, KeyPress, AcceptResult>? Submitted;
+    /// <summary>受付が始まった、または締め切られた。</summary>
+    public event Action<PollRound>? RoundChanged;
+
     /// <summary>これまでの受付のすべて（古い順）。</summary>
     public IReadOnlyList<PollRound> History()
     {
@@ -233,10 +238,27 @@ public sealed class PollHost
     {
         PollRound? round;
         lock (_gate) { round = _current; }
-        return round?.Accept(press) ?? AcceptResult.RejectedClosed;
+        if (round is null) return AcceptResult.RejectedClosed;
+        var result = round.Accept(press);
+        if (result != AcceptResult.RejectedClosed) Submitted?.Invoke(round, press, result);
+        return result;
     }
 
     public LinkResponse Handle(LinkRequest request)
+    {
+        var changed = new List<PollRound>();
+        try
+        {
+            return HandleCore(request, changed);
+        }
+        finally
+        {
+            // 知らせは、鍵を放してから出す（受け取った側が集計を読みに来ても固まらないように）
+            foreach (var round in changed) RoundChanged?.Invoke(round);
+        }
+    }
+
+    private LinkResponse HandleCore(LinkRequest request, List<PollRound> changed)
     {
         lock (_gate)
         {
@@ -257,11 +279,16 @@ public sealed class PollHost
                     {
                         return LinkResponse.Fail(ex.Message);
                     }
-                    _current?.Close(_now());
+                    if (_current is { IsOpen: true } previous)
+                    {
+                        previous.Close(_now());
+                        changed.Add(previous);
+                    }
                     var round = _history.Count(r => r.Question.Id == question.Id) + 1;
                     _current = new PollRound(question, round, _keypadCount());
                     _current.Open(_now());
                     _history.Add(_current);
+                    changed.Add(_current);
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "close":
                     if (_current is null) return LinkResponse.Fail("受付中の質問がありません。");
@@ -275,6 +302,7 @@ public sealed class PollHost
                     if (!_current.IsOpen) return new LinkResponse { Ok = true, Tally = _current.Tally() };
                     _stopVoting?.Invoke();
                     _current.Close(_now());
+                    changed.Add(_current);
                     return new LinkResponse { Ok = true, Tally = _current.Tally() };
                 case "tally":
                     if (request.QuestionId is { } wanted)

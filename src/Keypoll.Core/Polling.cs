@@ -34,6 +34,8 @@ public sealed record Question
     public string? Validate()
     {
         if (string.IsNullOrWhiteSpace(Id)) return "質問の識別子がありません。";
+        if (Id.Length > 100) return "質問の識別子が長すぎます。";
+        if (Text.Length > 500) return "質問文が長すぎます。";
         if (TimeLimitSeconds is <= 0 or > 3600) return "制限時間は 1 秒から 3600 秒の間にしてください。";
         if (Kind is QuestionKind.SingleChoice or QuestionKind.MultiChoice)
         {

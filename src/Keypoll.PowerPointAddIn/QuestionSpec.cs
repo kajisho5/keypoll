@@ -44,6 +44,8 @@ namespace Keypoll.PowerPointAddIn
         public const int MinChoices = 2;
         public const int MaxChoices = 10;
         public const int DefaultChoices = 4;
+        /// <summary>受信機アプリへ送る質問文（結果の書き出しに載る）の長さの上限。</summary>
+        public const int MaxTextLength = 200;
 
         /// <summary>受信機アプリとの通信とタグで使う、種類の言葉。並びは <see cref="SpecKind"/> と同じ。</summary>
         private static readonly string[] KindWords = { "singleChoice", "multiChoice", "number", "attendance" };
@@ -108,13 +110,15 @@ namespace Keypoll.PowerPointAddIn
             HasChoices ? KindLabels[(int)Kind] + "・" + Choices.ToString(CultureInfo.InvariantCulture) + "択" : KindLabels[(int)Kind];
 
         /// <summary>受信機アプリへ送る「受付開始」の1行。join が true なら、同じ質問がもう受付中のときはやり直さない。</summary>
-        public string ToStartJson(bool join = false)
+        public string ToStartJson(bool join = false, string text = null)
         {
             var json = new StringBuilder(160);
             json.Append("{\"type\":\"start\",\"question\":{\"id\":").Append(Quote(Id));
             json.Append(",\"kind\":").Append(Quote(KindWord));
             json.Append(",\"choiceCount\":").Append(Choices.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"maxSelections\":").Append(Max.ToString(CultureInfo.InvariantCulture));
+            if (!string.IsNullOrEmpty(text))
+                json.Append(",\"text\":").Append(Quote(text.Length > MaxTextLength ? text.Substring(0, MaxTextLength) : text));
             json.Append('}');
             if (join) json.Append(",\"join\":true");
             json.Append('}');
