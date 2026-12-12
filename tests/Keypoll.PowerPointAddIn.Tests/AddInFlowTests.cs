@@ -22,10 +22,13 @@ namespace Keypoll.PowerPointAddIn.Tests
         private readonly List<string> _messages = new List<string>();
         private readonly Connect _addIn = new Connect();
         private Process _receiver;
+        private LinkSettings _savedLink;
 
         public AddInFlowTests()
         {
             _app.Windows.Add(_editWindow);
+            LinkPipe.Settings = new LinkSettings(); // つなぐ先は、テストごとに「この PC」から始める
+            _addIn.SaveLink = saved => _savedLink = saved; // 利用者の設定ファイルには書かない
             _addIn.ShowMessage = _messages.Add;
             _addIn.Attach(_app);
             _addIn.OnRibbonLoad(_ribbon);
@@ -41,6 +44,7 @@ namespace Keypoll.PowerPointAddIn.Tests
                 _receiver.WaitForExit(10000);
             }
             _receiver?.Dispose();
+            LinkPipe.Settings = new LinkSettings();
         }
 
         private string Label(string id) => _addIn.GetLabel(new FakeControl(id));
@@ -83,12 +87,12 @@ namespace Keypoll.PowerPointAddIn.Tests
             _addIn.HandleSlideShowEnd();
         }
 
-        private void StartReceiver()
+        private void StartReceiver(string arguments = "")
         {
             var exe = Environment.GetEnvironmentVariable("KEYPOLL_EXE");
             Assert.False(string.IsNullOrEmpty(exe), "環境変数 KEYPOLL_EXE に、受信機アプリ（keypoll.exe）の場所を入れてください。");
             Assert.True(File.Exists(exe), "受信機アプリが見つかりません: " + exe);
-            _receiver = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+            _receiver = Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = false });
             var limit = Stopwatch.StartNew();
             while (true)
             {
@@ -494,6 +498,172 @@ namespace Keypoll.PowerPointAddIn.Tests
             // 受付していないのに「締切」を押したら、受信機アプリの返事をそのまま知らせる
             Press(Ribbon.Close);
             Assert.Empty(_messages); // 受信機アプリは、締切済みの質問をもう一度締め切っても失敗にしない
+        }
+
+        [Fact]
+        public void サーバーPCにLANでつなぎ_バックアップは見るだけでメインと同じ結果を映す()
+        {
+            int port;
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            const string key = "mihon-kagi-2468";
+            StartReceiver("--lan-port " + port.ToString(CultureInfo.InvariantCulture) + " --lan-key " + key);
+            var address = "127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
+
+            // --- タブの「つなぐ先」で、サーバー PC を選ぶ ---
+            Assert.False(_addIn.GetEnabled(new FakeControl(Ribbon.ServerAddress)));
+            _addIn.OnDropDown(new FakeControl(Ribbon.Target), "", 1);
+            Assert.True(_addIn.GetEnabled(new FakeControl(Ribbon.ServerAddress)));
+            Assert.Contains("アドレスを入れてください", Label(Ribbon.Status)); // まだ入れていない
+            _addIn.OnEditChange(new FakeControl(Ribbon.ServerAddress), " " + address + " ");
+            Assert.Contains("合言葉を入れてください", Label(Ribbon.Status));
+            _addIn.OnEditChange(new FakeControl(Ribbon.ServerKey), "chigau-kagi-000");
+            Assert.Contains("合言葉が合いません", Label(Ribbon.Status));
+            _addIn.OnEditChange(new FakeControl(Ribbon.ServerKey), key);
+            Assert.StartsWith("サーバー PC の受信機：接続中（キーパッド ", Label(Ribbon.Status));
+            Assert.Equal(address, _addIn.GetText(new FakeControl(Ribbon.ServerAddress)));
+            Assert.True(_savedLink.UseServer);
+            Assert.Equal(address, _savedLink.Address);
+            Assert.Equal(key, _savedLink.Key);
+            Assert.False(_savedLink.WatchOnly);
+            Assert.Empty(_messages);
+            var main = LinkPipe.Settings;
+            var backup = main.Copy();
+            backup.WatchOnly = true;
+
+            // --- メイン PC の質問スライド ---
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            Press(Ribbon.AddResult);
+            var result = _presentation.Slides.Item(2);
+
+            // --- バックアップ PC：同じファイルを開いた別の PowerPoint ---
+            var backupApp = new FakeApp();
+            var backupEdit = new FakeWindow();
+            backupApp.Windows.Add(backupEdit);
+            var backupPresentation = new FakePresentation();
+            var backupAddIn = new Connect();
+            var backupMessages = new List<string>();
+            backupAddIn.ShowMessage = backupMessages.Add;
+            backupAddIn.SaveLink = saved => { };
+            backupAddIn.Attach(backupApp);
+            backupAddIn.OnRibbonLoad(new FakeRibbon());
+            var backupQuestion = backupPresentation.Slides.Add(1, 12);
+            backupQuestion.Shapes.AddTitle("好きな季節は？");
+            backupQuestion.Shapes.AddBody("春\r夏\r秋\r冬");
+            backupQuestion.Tags.Add("KEYPOLL_ID", question.Tags.Item("KEYPOLL_ID")); // 同じファイルなので、質問の識別子も同じ
+            backupEdit.View.Current = backupQuestion;
+            backupAddIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            backupAddIn.OnButton(new FakeControl(Ribbon.MakeQuestion));
+            backupAddIn.OnButton(new FakeControl(Ribbon.AddResult));
+            var backupResult = backupPresentation.Slides.Item(2);
+            Assert.Empty(backupMessages);
+            Assert.Equal(question.Tags.Item("KEYPOLL_ID"), backupQuestion.Tags.Item("KEYPOLL_ID"));
+            string BackupDetail() => backupAddIn.GetLabel(new FakeControl(Ribbon.Detail));
+            void BackupClick(FakeWindow window, string step) =>
+                backupAddIn.HandleSlideShowNextClick(window, backupQuestion.TimeLine.MainSequence.Effects.Single(e => e.Shape.Tags.Item("KEYPOLL_STEP") == step));
+            string[] Percents(FakeSlide slide) =>
+                slide.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.EndsWith("%", StringComparison.Ordinal)).ToArray();
+
+            try
+            {
+                // --- バックアップが先に質問スライドで送りのボタンを押す：受付は始まらない ---
+                LinkPipe.Settings = backup;
+                var backupShow = new FakeWindow();
+                backupApp.SlideShowWindows.Add(backupShow);
+                backupAddIn.HandleSlideShowBegin(backupShow);
+                backupShow.View.Current = backupQuestion;
+                backupAddIn.HandleSlideShowNextSlide(backupShow);
+                BackupClick(backupShow, "start");
+                Assert.Equal("バックアップ：メイン PC の受付開始を待っています", BackupDetail());
+                Assert.False(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).Ok); // サーバーでは何も始まっていない
+                // バックアップからは、タブのボタンでも始められない
+                backupAddIn.OnButton(new FakeControl(Ribbon.Open));
+                Assert.Contains("バックアップ（見るだけ）", Assert.Single(backupMessages));
+                backupMessages.Clear();
+
+                // --- メインが始める ---
+                LinkPipe.Settings = main;
+                var show = StartShow();
+                GoTo(show, question);
+                Click(show, question, "start");
+                Assert.StartsWith("受付中　0 / ", Label(Ribbon.Detail));
+                PollUntil(() => Responded(Label(Ribbon.Detail)) >= 10, "回答数が増えませんでした");
+
+                // --- バックアップに回答数が映る ---
+                LinkPipe.Settings = backup;
+                backupAddIn.PollNow();
+                Thread.Sleep(500);
+                backupAddIn.PollNow();
+                Assert.StartsWith("バックアップ：メイン PC が受付中　", BackupDetail());
+                Assert.True(Responded(BackupDetail()) >= 10);
+
+                // --- バックアップが先に「結果」まで進めても、メインの受付は閉じない。今ある分の結果を出す ---
+                BackupClick(backupShow, "show");
+                Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).IsOpen);
+                Assert.Equal(4, Percents(backupQuestion).Length);
+
+                // --- メインが締め切る ---
+                LinkPipe.Settings = main;
+                Click(show, question, "show");
+                Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+                var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID")));
+                Assert.False(closed.IsOpen);
+                var expected = closed.ChoiceCounts.Select(c => BarLayout.Percent(c, closed.Responded)).ToArray();
+                Assert.Equal(expected, Percents(question));
+
+                // --- バックアップは、メインが締め切った結果に描き直す ---
+                LinkPipe.Settings = backup;
+                var limit = Stopwatch.StartNew();
+                while (!expected.SequenceEqual(Percents(backupQuestion)))
+                {
+                    Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), "バックアップの結果が、メインの締切後の結果になりませんでした（" + BackupDetail() + "）");
+                    Thread.Sleep(100);
+                    backupAddIn.PollNow();
+                }
+                Assert.All(Enumerable.Range(1, 4), n => Assert.Single(backupQuestion.Bars(n))); // 描き直しても増えない
+
+                // --- 結果スライドも、同じ結果になる ---
+                backupShow.View.Current = backupResult;
+                backupAddIn.HandleSlideShowNextSlide(backupShow);
+                Assert.Equal(expected, Percents(backupResult));
+                LinkPipe.Settings = main;
+                GoTo(show, result);
+                Assert.Equal(expected, Percents(result));
+
+                // --- メイン PC が止まった想定：バックアップを「メイン」に替えると、受付を始められる ---
+                LinkPipe.Settings = backup;
+                backupAddIn.OnDropDown(new FakeControl(Ribbon.Role), "", 0);
+                Assert.False(LinkPipe.Settings.WatchOnly);
+                backupEdit.View.Current = backupQuestion;
+                backupShow.View.Current = backupQuestion;
+                backupAddIn.HandleSlideShowNextSlide(backupShow);
+                backupAddIn.OnButton(new FakeControl(Ribbon.Open));
+                Assert.Empty(backupMessages);
+                Assert.StartsWith("受付中　", BackupDetail());
+                var again = LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID")));
+                Assert.True(again.IsOpen);
+                backupAddIn.OnButton(new FakeControl(Ribbon.Close));
+                Assert.Empty(backupMessages);
+                Assert.False(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).IsOpen);
+
+                backupApp.SlideShowWindows.Clear();
+                backupAddIn.HandleSlideShowEnd();
+                LinkPipe.Settings = main;
+                EndShow();
+                Assert.Empty(_messages);
+                Assert.Empty(backupMessages);
+            }
+            finally
+            {
+                var none = Array.CreateInstance(typeof(object), 0);
+                backupAddIn.OnDisconnection(0, ref none);
+            }
         }
 
         private static int Responded(string detail)

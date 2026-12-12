@@ -244,6 +244,30 @@
                 </StackPanel>
                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" Text="{Binding ReportText}"
                            Visibility="{Binding HasReportText, Converter={StaticResource Show}}" />
+                <!-- LAN のほかの PC から使う -->
+                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
+                    <StackPanel>
+                        <WrapPanel>
+                            <StackPanel Margin="0,0,24,8">
+                                <TextBlock Style="{StaticResource Caption}" Text="ほかの PC の PowerPoint から使う" Margin="0,0,0,4" />
+                                <StackPanel Orientation="Horizontal" MinHeight="36">
+                                    <CheckBox Content="LAN の窓口を開く（メイン PC、バックアップ PC 用）" IsChecked="{Binding LanInput}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,24,8">
+                                <TextBlock Style="{StaticResource Caption}" Text="ポート番号" Margin="0,0,0,4" />
+                                <TextBox Style="{StaticResource Field}" MaxLength="5" IsEnabled="{Binding LanInput}"
+                                         Text="{Binding LanPortInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,24,8">
+                                <TextBlock Style="{StaticResource Caption}" Text="合言葉（ほかの PC のアドインに同じ物を入れる。6文字以上）" Margin="0,0,0,4" />
+                                <TextBox Style="{StaticResource Field}" Width="220" MaxLength="64" IsEnabled="{Binding LanInput}"
+                                         Text="{Binding LanKeyInput, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </WrapPanel>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding LanText}" />
+                    </StackPanel>
+                </Border>
                 <!-- パワポ用アドイン -->
                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
                     <StackPanel>

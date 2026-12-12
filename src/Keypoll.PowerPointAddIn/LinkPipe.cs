@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -25,6 +26,36 @@ namespace Keypoll.PowerPointAddIn
         public string QuestionId = "";
     }
 
+    /// <summary>つなぐ先と役目の保存。受信機アプリの設定と同じフォルダに置く。</summary>
+    internal static class AddInSettingsFile
+    {
+        public static string FilePath =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "keypoll", "addin-settings.txt");
+
+        /// <summary>読めなければ初期値（この PC につなぐ）。</summary>
+        public static LinkSettings Load()
+        {
+            try
+            {
+                return File.Exists(FilePath) ? LinkSettings.FromText(File.ReadAllText(FilePath, Encoding.UTF8)) : new LinkSettings();
+            }
+            catch (IOException)
+            {
+                return new LinkSettings();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new LinkSettings();
+            }
+        }
+
+        public static void Save(LinkSettings settings)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+            File.WriteAllText(FilePath, settings.ToText(), new UTF8Encoding(false));
+        }
+    }
+
     /// <summary>
     /// 受信機アプリとの通信。1回の頼みごとごとにつなぎ、短い時間で打ち切る。
     /// PowerPoint の操作を止めないため、返事が遅いときは待たずに失敗として返す。
@@ -33,24 +64,84 @@ namespace Keypoll.PowerPointAddIn
     {
         private const string PipeName = "keypoll-link";
         private const int TimeoutMs = 1500;
+        private const int LanConnectMs = 1000;
+
+        private static readonly object SettingsGate = new object();
+        private static LinkSettings _settings = new LinkSettings();
+
+        /// <summary>つなぐ先と役目。入れ替えるときは新しい物を丸ごと入れる（途中の頼みごとは前の設定のまま終わる）。</summary>
+        public static LinkSettings Settings
+        {
+            get { lock (SettingsGate) return _settings; }
+            set { lock (SettingsGate) _settings = value ?? new LinkSettings(); }
+        }
 
         public static LinkReply Send(string json)
         {
+            var settings = Settings;
+            if (settings.UseServer)
+            {
+                var problem = settings.Problem();
+                if (problem != null) return Fail(problem);
+            }
             try
             {
-                var task = Task.Run(() => Exchange(json));
-                if (!task.Wait(TimeoutMs)) return Fail("受信機アプリからの返事がありません。");
+                var task = Task.Run(() => settings.UseServer ? ExchangeLan(settings, json) : Exchange(json));
+                if (!task.Wait(TimeoutMs))
+                    return Fail(settings.UseServer ? "サーバー PC の受信機アプリからの返事がありません。" : "受信機アプリからの返事がありません。");
                 return Parse(task.Result);
             }
             catch (AggregateException ex)
             {
                 var inner = ex.InnerException;
+                if (settings.UseServer && (inner is SocketException || inner is IOException || inner is TimeoutException))
+                {
+                    return Fail("サーバー PC の受信機アプリにつながりません。アドレス、LAN ケーブル、サーバー PC の「設定」を確かめてください。");
+                }
                 if (inner is TimeoutException || inner is IOException || inner is UnauthorizedAccessException)
                 {
                     return Fail("受信機アプリ（keypoll.exe）が起動していません。");
                 }
                 throw;
             }
+        }
+
+        /// <summary>LAN のサーバー PC とのやり取り。相手が送ってくる合図に、合言葉で作った確かめの値を付けて返す。</summary>
+        private static string ExchangeLan(LinkSettings settings, string json)
+        {
+            LinkSettings.ParseAddress(settings.Address, out var host, out var port);
+            using (var client = new TcpClient())
+            {
+                var connect = client.ConnectAsync(host, port);
+                if (!connect.Wait(LanConnectMs)) throw new TimeoutException();
+                client.NoDelay = true;
+                client.ReceiveTimeout = TimeoutMs;
+                client.SendTimeout = TimeoutMs;
+                var stream = client.GetStream();
+                var nonce = ReadLine(stream, 256);
+                var bytes = Encoding.UTF8.GetBytes(json + "\n" + LinkSettings.Mac(settings.Key, nonce, json) + "\n");
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush();
+                return ReadLine(stream, 256 * 1024);
+            }
+        }
+
+        private static string ReadLine(Stream stream, int limit)
+        {
+            var buffer = new List<byte>(512);
+            while (true)
+            {
+                var b = stream.ReadByte();
+                if (b < 0)
+                {
+                    if (buffer.Count == 0) throw new IOException("相手が接続を閉じました。");
+                    break;
+                }
+                if (b == '\n') break;
+                buffer.Add((byte)b);
+                if (buffer.Count > limit) throw new IOException("返事が大きすぎます。");
+            }
+            return Encoding.UTF8.GetString(buffer.ToArray()).TrimEnd('\r');
         }
 
         private static string Exchange(string json)

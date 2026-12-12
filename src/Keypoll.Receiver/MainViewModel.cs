@@ -82,7 +82,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _errorText = "";
     private bool _settingsOpen;
     private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "", _addressInput = "", _reportText = "";
-    private bool _practiceInput, _networkInput;
+    private bool _practiceInput, _networkInput, _lanInput;
+    private string _lanPortInput = "", _lanKeyInput = "", _lanText = "";
+    private LanLinkServer? _lanServer;
     private Roster _roster = Roster.Empty;
     private readonly PollHost _pollHost;
     private readonly LinkServer _linkServer;
@@ -101,6 +103,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         (_board, _device) = Build(settings);
         _linkServer = new LinkServer(_pollHost.Handle);
         _linkServer.Start();
+        if (StartLan(settings) is { } lanProblem) notice = notice is null ? lanProblem : notice + "\n" + lanProblem;
         ErrorText = notice ?? "";
         StartOrEndCheckCommand = new RelayCommand(_ => { if (_board.IsChecking) EndCheck(); else StartCheck(); });
         RecheckCaseCommand = new RelayCommand(_ => RecheckCase(), () => _lastCheck is not null || _board.IsChecking);
@@ -172,6 +175,64 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool NetworkInput { get => _networkInput; set { _networkInput = value; Raise(); Raise(nameof(UsbInput)); } }
     public bool UsbInput { get => !_networkInput; set => NetworkInput = !value; }
     public string AddressInput { get => _addressInput; set { _addressInput = value; Raise(); } }
+    public bool LanInput { get => _lanInput; set { _lanInput = value; Raise(); } }
+    public string LanPortInput { get => _lanPortInput; set { _lanPortInput = value; Raise(); } }
+    public string LanKeyInput { get => _lanKeyInput; set { _lanKeyInput = value; Raise(); } }
+    /// <summary>LAN の窓口の今の状態（開いているか、この PC のアドレス）。</summary>
+    public string LanText { get => _lanText; private set { _lanText = value; Raise(); } }
+
+    /// <summary>LAN の窓口を、設定に合わせて開け閉めする。開けなかったら理由を返す。</summary>
+    private string? StartLan(AppSettings s)
+    {
+        if (_lanServer is { } old)
+        {
+            old.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+            _lanServer = null;
+        }
+        if (!s.LanEnabled)
+        {
+            LanText = "LAN の窓口：閉じています（この PC の PowerPoint からだけ使えます）";
+            return null;
+        }
+        try
+        {
+            var server = new LanLinkServer(_pollHost.Handle, s.LanPort, s.LanKey);
+            server.Start();
+            _lanServer = server;
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            LanText = "LAN の窓口：開けませんでした";
+            return $"LAN の窓口を開けませんでした。ポート番号 {s.LanPort} をほかのソフトが使っているときは、「設定」で別の番号にしてください。（{ex.Message}）";
+        }
+        var addresses = LocalAddresses();
+        LanText = "LAN の窓口：開いています　この PC のアドレス："
+            + (addresses.Count > 0 ? string.Join("、", addresses.Select(a => s.LanPort == LanLink.DefaultPort ? a : $"{a}:{s.LanPort}")) : "見つかりません（LAN ケーブルを確かめてください）");
+        return null;
+    }
+
+    /// <summary>この PC の LAN のアドレス（IPv4）。ほかの PC のアドインに入れてもらう。</summary>
+    private static List<string> LocalAddresses()
+    {
+        var found = new List<string>();
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) found.Add(unicast.Address.ToString());
+                }
+            }
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            // アドレスを調べられなくても、窓口は開いている。画面には「見つかりません」と出る
+        }
+        return found;
+    }
     /// <summary>調べ書きを書き出した結果の知らせ。</summary>
     public string ReportText { get => _reportText; private set { _reportText = value; Raise(); Raise(nameof(HasReportText)); } }
     public bool HasReportText => _reportText.Length > 0;
@@ -474,6 +535,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             PracticeInput = _settings.Practice;
             NetworkInput = _settings.ConnectionMode == ReceiverConnection.Network;
             AddressInput = _settings.NetworkAddress;
+            LanInput = _settings.LanEnabled;
+            LanPortInput = _settings.LanPort.ToString(CultureInfo.InvariantCulture);
+            // まだ合言葉が無ければ、当てられにくい物を作って入れておく（変えてもよい）
+            LanKeyInput = _settings.LanKey.Length > 0 ? _settings.LanKey : LanLink.NewKey();
         }
         SettingsOpen = !SettingsOpen;
     }
@@ -488,13 +553,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (!int.TryParse(CountInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
             || !int.TryParse(BaseIdInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var baseId)
             || !double.TryParse(WarnInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var warn)
-            || !double.TryParse(StopInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var stop))
+            || !double.TryParse(StopInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var stop)
+            || !int.TryParse(LanPortInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lanPort))
         {
             ErrorText = "設定は半角の数字で入れてください。";
             return;
         }
         var next = _settings with { KeypadCount = count, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput,
-            ConnectionMode = NetworkInput ? ReceiverConnection.Network : ReceiverConnection.Usb, NetworkAddress = AddressInput.Trim() };
+            ConnectionMode = NetworkInput ? ReceiverConnection.Network : ReceiverConnection.Usb, NetworkAddress = AddressInput.Trim(),
+            LanEnabled = LanInput, LanPort = lanPort, LanKey = LanKeyInput.Trim() };
         if (next.Validate() is { } problem)
         {
             ErrorText = problem;
@@ -515,7 +582,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _lastCheck = null;
         _currentCase = 0;
         (_board, _device) = Build(next);
-        ErrorText = "";
+        ErrorText = StartLan(next) ?? "";
         SettingsOpen = false;
         if (next.Practice) TryConnect();
         Refresh();
@@ -628,6 +695,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         _timer.Stop();
         _linkServer.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+        _lanServer?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         _device.Dispose();
     }
 }

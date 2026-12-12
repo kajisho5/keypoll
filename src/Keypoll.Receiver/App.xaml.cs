@@ -37,6 +37,17 @@ public partial class App : Application
         }
 
         var (settings, notice) = AppSettings.Load();
+        // 自動ビルドの中の確認で使う：保存した設定を変えずに、この起動だけ LAN の窓口を開く
+        if (ArgValue(e.Args, "--lan-port") is { } lanPort && ArgValue(e.Args, "--lan-key") is { } lanKey)
+        {
+            settings = settings with { LanEnabled = true, LanPort = int.Parse(lanPort, System.Globalization.CultureInfo.InvariantCulture), LanKey = lanKey };
+            if (settings.Validate() is { } problem)
+            {
+                Console.Error.WriteLine(problem);
+                Shutdown(2);
+                return;
+            }
+        }
         var mainVm = new MainViewModel(settings, notice, Dispatcher);
         mainVm.LoadSavedRoster();
         var window = new MainWindow(mainVm);
