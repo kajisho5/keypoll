@@ -156,6 +156,42 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool PracticeInput { get => _practiceInput; set { _practiceInput = value; Raise(); Raise(nameof(RealInput)); } }
     public bool RealInput { get => !_practiceInput; set => PracticeInput = !value; }
 
+    public string VendorText => _settings.VendorFolder is { } f
+        ? $"通信部品：取り込み済み（{f}）"
+        : "通信部品：未取り込み（この PC に旧ソフトが入っていれば、その部品を使います）";
+
+    /// <summary>旧ソフトのインストーラーから通信部品を取り出して、設定に覚える。</summary>
+    public void ImportVendor(string msiPath)
+    {
+        if (_board.IsChecking)
+        {
+            ErrorText = "チェック中は取り込めません。先にチェックを終えてください。";
+            return;
+        }
+        try
+        {
+            var folder = VendorLibrary.ExtractFromInstaller(msiPath, VendorLibrary.DefaultFolder);
+            var next = _settings with { VendorFolder = folder };
+            next.Save();
+            _device.Dispose();
+            _settings = next;
+            _connected = false;
+            (_board, _device) = Build(next);
+            if (next.Practice) TryConnect();
+            ErrorText = "";
+            Raise(nameof(VendorText));
+            Refresh();
+        }
+        catch (DeviceException ex)
+        {
+            ErrorText = ex.Message;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            ErrorText = $"通信部品を取り込めませんでした。（{ex.Message}）";
+        }
+    }
+
     public Roster Roster => _roster;
     public string RosterText => _roster.Count == 0 ? "名簿なし（番号だけで表示）" : $"名簿 {_roster.Count}人";
 
@@ -218,7 +254,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         IKeypadDevice device = s.Practice
             ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
-            : new SunVoteDevice(s.BaseId, _log);
+            : new SunVoteDevice(s.BaseId, _log, s.VendorFolder);
         device.ReadingReceived += _queue.Enqueue;
         device.ConnectionChanged += (ok, detail) => _dispatcher.BeginInvoke(() => OnConnectionChanged(ok, detail));
         var thresholds = new Thresholds

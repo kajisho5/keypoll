@@ -50,6 +50,25 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true) _vm.ImportRoster(dialog.FileName);
     }
 
+    private void ImportVendor_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "旧ソフトのインストーラーを選ぶ（PowerComEliteforOffice32bit.msi）",
+            Filter = "インストーラー (*.msi)|*.msi",
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        Cursor = System.Windows.Input.Cursors.Wait;
+        try
+        {
+            _vm.ImportVendor(dialog.FileName);
+        }
+        finally
+        {
+            Cursor = null;
+        }
+    }
+
     private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
     {
         try
