@@ -135,6 +135,8 @@ jobs:
           $pw = [guid]::NewGuid().ToString("N").Substring(0, 10) + "aA1!"
           New-LocalUser -Name $user -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
           Add-LocalGroupMember -Group "Users" -Member $user
+          # 仕事（タスク）として動かす権利は、この組に入れると付く（管理者の権限は付かない）
+          Add-LocalGroupMember -Group "Performance Log Users" -Member $user
           try {
             $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$pub\run.cmd`""
             Register-ScheduledTask -TaskName "keypoll-addin-check" -Action $action -User "$env:COMPUTERNAME\$user" -Password $pw -RunLevel Limited | Out-Null
@@ -142,6 +144,11 @@ jobs:
             for ($i = 0; $i -lt 240 -and -not (Test-Path "$pub\done.txt"); $i++) { Start-Sleep -Milliseconds 500 }
             $info = Get-ScheduledTaskInfo -TaskName "keypoll-addin-check"
             Write-Host "タスクの結果: $($info.LastTaskResult)"
+            if (-not (Test-Path "$pub\done.txt")) {
+              # タスクが動かなかったときは、その利用者として直接始める
+              $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", (ConvertTo-SecureString $pw -AsPlainText -Force))
+              Start-Process cmd.exe -ArgumentList "/c `"$pub\run.cmd`"" -Credential $cred -WorkingDirectory $pub -LoadUserProfile -Wait
+            }
           }
           finally {
             Unregister-ScheduledTask -TaskName "keypoll-addin-check" -Confirm:$false -ErrorAction SilentlyContinue
