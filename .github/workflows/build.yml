@@ -1,0 +1,99 @@
+name: ビルドとリリース
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: テスト・ビルド・画面の撮影
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: バージョンを読む
+        id: version
+        shell: pwsh
+        run: |
+          $v = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          if (-not $v) { throw "Directory.Build.props にバージョンがありません" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: テスト
+        run: dotnet test tests/Keypoll.Core.Tests -c Release
+
+      - name: 受信機アプリをビルド（32ビット、実行環境を同梱）
+        run: dotnet publish src/Keypoll.Receiver -c Release -r win-x86 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out
+
+      - name: 画面を撮影（練習用のデータ）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $cases = @(
+            @{ name = "alert-1000";   args = "--scenario alert --count 1000" },
+            @{ name = "normal-1000";  args = "--scenario normal --count 1000" },
+            @{ name = "alert-250";    args = "--scenario alert --count 250" },
+            @{ name = "checking-300"; args = "--scenario checking --count 300" },
+            @{ name = "idle-100";     args = "--scenario idle --count 100" }
+          )
+          foreach ($c in $cases) {
+            $png = Join-Path (Resolve-Path shots) "$($c.name).png"
+            $p = Start-Process -FilePath out\keypoll.exe -ArgumentList "--screenshot `"$png`" $($c.args)" -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "撮影が60秒で終わりませんでした: $($c.name)" }
+            if ($p.ExitCode -ne 0) { throw "撮影に失敗しました: $($c.name)（終了コード $($p.ExitCode)）" }
+            if (-not (Test-Path $png)) { throw "画像ができていません: $($c.name)" }
+          }
+
+      - name: 配布用にまとめる
+        shell: pwsh
+        run: |
+          Copy-Item README.md out\
+          Compress-Archive -Path out\* -DestinationPath "keypoll-${{ steps.version.outputs.version }}-win-x86.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: shots/*.png
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keypoll-win-x86
+          path: keypoll-*-win-x86.zip
+          if-no-files-found: error
+
+  release:
+    name: 未リリースのバージョンならリリースする
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: keypoll-win-x86
+
+      - name: リリースを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$VERSION はリリース済みのため、何もしません"
+            exit 0
+          fi
+          gh release create "v$VERSION" keypoll-*-win-x86.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "keypoll バージョン $VERSION" \
+            --notes "機器チェック画面の最初のバージョンです。練習モード（架空のデータ）で動きます。実機の受信機との通信は未確認です。zip を展開して keypoll.exe を実行してください。"

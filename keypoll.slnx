@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Keypoll.Core/Keypoll.Core.csproj" />
+    <Project Path="src/Keypoll.Receiver/Keypoll.Receiver.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Keypoll.Core.Tests/Keypoll.Core.Tests.csproj" />
+  </Folder>
+</Solution>

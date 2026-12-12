@@ -1,0 +1,102 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Keypoll.Core;
+
+namespace Keypoll.Receiver;
+
+public partial class App : Application
+{
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        DispatcherUnhandledException += OnUnhandled;
+
+        var shot = ArgValue(e.Args, "--screenshot");
+        if (shot is not null)
+        {
+            RunScreenshot(shot, ArgValue(e.Args, "--scenario") ?? "alert", int.Parse(ArgValue(e.Args, "--count") ?? "1000"));
+            return;
+        }
+
+        var (settings, notice) = AppSettings.Load();
+        var window = new MainWindow(new MainViewModel(settings, notice, Dispatcher));
+        MainWindow = window;
+        window.Show();
+    }
+
+    /// <summary>予期しない失敗は、記録して知らせてから終了する。黙って続けない。</summary>
+    private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        var path = Path.Combine(CommLog.Folder, "error.txt");
+        try
+        {
+            Directory.CreateDirectory(CommLog.Folder);
+            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}{Environment.NewLine}{e.Exception}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch (IOException)
+        {
+            // 記録できなくても、下の知らせは出す
+        }
+        MessageBox.Show($"予期しない問題が起きたため終了します。\n\n{e.Exception.Message}\n\n詳しい記録：{path}", "keypoll", MessageBoxButton.OK, MessageBoxImage.Error);
+        e.Handled = true;
+        Shutdown(1);
+    }
+
+    private static string? ArgValue(string[] args, string name)
+    {
+        var i = Array.IndexOf(args, name);
+        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    /// <summary>
+    /// 練習用のデータで画面を描き、画像に保存して終了する。
+    /// 自動ビルドの中で見た目を確かめるために使う。
+    /// </summary>
+    private void RunScreenshot(string path, string scenario, int count)
+    {
+        var overrides = scenario == "normal" ? new Dictionary<int, (double, int)?>() : SimulatedDevice.SampleIssues;
+        var settings = new AppSettings { KeypadCount = count, Practice = true };
+        var vm = new MainViewModel(settings, null, Dispatcher, overrides);
+        var window = new MainWindow(vm) { Width = 1296, Height = 940, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0 };
+        MainWindow = window;
+        window.ContentRendered += (_, _) =>
+        {
+            if (scenario != "idle")
+            {
+                vm.StartCheck();
+                if (scenario != "checking")
+                {
+                    // 練習用の機器から全台ぶんの応答が届くのを待ってから撮る
+                    var wait = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                    wait.Tick += (_, _) => { wait.Stop(); if (vm.IsChecking) vm.EndCheck(); Capture(window, vm, path); };
+                    wait.Start();
+                    return;
+                }
+            }
+            var soon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+            soon.Tick += (_, _) => { soon.Stop(); Capture(window, vm, path); };
+            soon.Start();
+        };
+        window.Show();
+    }
+
+    private void Capture(MainWindow window, MainViewModel vm, string path)
+    {
+        vm.FlushNow();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        var root = window.RootElement;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth), (int)Math.Ceiling(root.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        using (var stream = File.Create(path))
+        {
+            encoder.Save(stream);
+        }
+        Shutdown(0);
+    }
+}

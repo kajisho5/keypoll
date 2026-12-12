@@ -1,0 +1,436 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Keypoll.Core;
+
+namespace Keypoll.Receiver;
+
+/// <summary>DESIGN.md の色。</summary>
+public static class Palette
+{
+    public static readonly Brush Chassis = Make("#25272B");
+    public static readonly Brush Panel = Make("#2F3237");
+    public static readonly Brush Cell = Make("#3A3E45");
+    public static readonly Brush Edge = Make("#50555E");
+    public static readonly Brush Ink = Make("#ECEEF1");
+    public static readonly Brush Sub = Make("#B3B9C2");
+    public static readonly Brush Dim = Make("#7C838D");
+    public static readonly Brush Amber = Make("#F2A900");
+    public static readonly Brush Red = Make("#D8342A");
+    public static readonly Brush Link = Make("#46C277");
+    public static readonly Brush Dark = Make("#17181A");
+    public static readonly Brush White = Make("#FFFFFF");
+
+    private static Brush Make(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
+    }
+}
+
+public sealed class RelayCommand(Action<object?> run, Func<bool>? can = null) : ICommand
+{
+    public event EventHandler? CanExecuteChanged
+    {
+        add => CommandManager.RequerySuggested += value;
+        remove => CommandManager.RequerySuggested -= value;
+    }
+    public bool CanExecute(object? parameter) => can?.Invoke() ?? true;
+    public void Execute(object? parameter) => run(parameter);
+}
+
+public sealed record CellVm(string Number, string Label, Brush Background, Brush Foreground, Brush Border, bool HasLabel);
+
+public sealed record CaseTabVm(int Index, string Label, bool IsCurrent, bool HasStop, string StopText, bool HasWarn, string WarnText,
+    bool IsQuiet, string QuietText, ICommand Select)
+{
+    public Brush Background => IsCurrent ? Palette.Chassis : Palette.Panel;
+    public Brush Border => IsCurrent ? Palette.Ink : Palette.Edge;
+}
+
+public sealed record IssueVm(string Number, bool IsStop, string Word, string Detail, string Advice);
+
+public sealed record OtherCaseVm(string Label, IReadOnlyList<IssueMarkVm> Marks, ICommand Select, int Index);
+
+public sealed record IssueMarkVm(bool IsStop, string Number, bool HasLamp = true);
+
+public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
+{
+    private readonly Dispatcher _dispatcher;
+    private readonly CommLog _log = new();
+    private readonly ConcurrentQueue<KeypadReading> _queue = new();
+    private readonly DispatcherTimer _timer;
+    private readonly IReadOnlyDictionary<int, (double Volts, int Rf)?>? _practiceScenario;
+    private AppSettings _settings;
+    private CheckBoard _board;
+    private IKeypadDevice _device;
+    private int _currentCase;
+    private bool _connected;
+    private string _connectionDetail = "";
+    private DateTime? _lastCheck;
+    private string _errorText = "";
+    private bool _settingsOpen;
+    private string _countInput = "", _baseIdInput = "", _warnInput = "", _stopInput = "";
+    private bool _practiceInput;
+
+    public MainViewModel(AppSettings settings, string? notice, Dispatcher dispatcher,
+        IReadOnlyDictionary<int, (double Volts, int Rf)?>? practiceScenario = null)
+    {
+        _dispatcher = dispatcher;
+        _settings = settings;
+        _practiceScenario = practiceScenario;
+        (_board, _device) = Build(settings);
+        ErrorText = notice ?? "";
+        StartOrEndCheckCommand = new RelayCommand(_ => { if (_board.IsChecking) EndCheck(); else StartCheck(); });
+        RecheckCaseCommand = new RelayCommand(_ => RecheckCase(), () => _lastCheck is not null || _board.IsChecking);
+        ConnectCommand = new RelayCommand(_ => TryConnect());
+        DismissErrorCommand = new RelayCommand(_ => ErrorText = "");
+        ToggleSettingsCommand = new RelayCommand(_ => ToggleSettings());
+        ApplySettingsCommand = new RelayCommand(_ => ApplySettings());
+        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
+        if (settings.Practice) TryConnect();
+        Refresh();
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public ObservableCollection<CaseTabVm> Tabs { get; } = [];
+    public ObservableCollection<CellVm> Cells { get; } = [];
+    public ObservableCollection<IssueVm> Issues { get; } = [];
+    public ObservableCollection<OtherCaseVm> OtherCases { get; } = [];
+
+    public ICommand StartOrEndCheckCommand { get; }
+    public ICommand RecheckCaseCommand { get; }
+    public ICommand ConnectCommand { get; }
+    public ICommand DismissErrorCommand { get; }
+    public ICommand ToggleSettingsCommand { get; }
+    public ICommand ApplySettingsCommand { get; }
+
+    public string DeviceName => _device.DisplayName;
+    public bool IsPractice => _settings.Practice;
+    public bool IsConnected => _connected;
+    public bool ShowConnectButton => !_connected;
+    public Brush LampBrush => _connected ? Palette.Link : Palette.Dim;
+    public string ConnectionText => _connected ? (IsPractice ? "接続中" : $"接続中　{_connectionDetail}") : "未接続";
+    public string RespondedText { get; private set; } = "0";
+    public string TotalText { get; private set; } = "";
+    public string StopText { get; private set; } = "0";
+    public string WarnText { get; private set; } = "0";
+    public Brush StopBrush { get; private set; } = Palette.Sub;
+    public Brush WarnBrush { get; private set; } = Palette.Sub;
+    public string LastCheckText => _board.IsChecking ? "チェック中" : _lastCheck is { } t ? $"最終チェック {t:HH:mm}" : "まだチェックしていません";
+    public string CheckButtonText => _board.IsChecking ? "チェックを終える" : "全台をチェック";
+    public string IssuesEmptyText { get; private set; } = "";
+    public bool HasIssuesEmptyText => IssuesEmptyText.Length > 0;
+    public bool HasOtherCases => OtherCases.Count > 0;
+    public string OutOfRangeText { get; private set; } = "";
+    public bool HasOutOfRange => OutOfRangeText.Length > 0;
+    public string LogPath => _log.FilePath;
+    public bool IsChecking => _board.IsChecking;
+    public bool CanExport => _lastCheck is not null && !_board.IsChecking;
+
+    public string ErrorText
+    {
+        get => _errorText;
+        set { _errorText = value; Raise(); Raise(nameof(HasError)); }
+    }
+    public bool HasError => _errorText.Length > 0;
+
+    public bool SettingsOpen { get => _settingsOpen; private set { _settingsOpen = value; Raise(); } }
+    public string CountInput { get => _countInput; set { _countInput = value; Raise(); } }
+    public string BaseIdInput { get => _baseIdInput; set { _baseIdInput = value; Raise(); } }
+    public string WarnInput { get => _warnInput; set { _warnInput = value; Raise(); } }
+    public string StopInput { get => _stopInput; set { _stopInput = value; Raise(); } }
+    public bool PracticeInput { get => _practiceInput; set { _practiceInput = value; Raise(); Raise(nameof(RealInput)); } }
+    public bool RealInput { get => !_practiceInput; set => PracticeInput = !value; }
+
+    /// <summary>書き出す対象（全台）。</summary>
+    public IReadOnlyList<KeypadState> AllStates() => _board.AllStates();
+
+    private (CheckBoard, IKeypadDevice) Build(AppSettings s)
+    {
+        IKeypadDevice device = s.Practice
+            ? new SimulatedDevice(s.KeypadCount, _practiceScenario ?? SimulatedDevice.SampleIssues)
+            : new SunVoteDevice(s.BaseId, _log);
+        device.ReadingReceived += _queue.Enqueue;
+        device.ConnectionChanged += (ok, detail) => _dispatcher.BeginInvoke(() => OnConnectionChanged(ok, detail));
+        var thresholds = new Thresholds
+        {
+            BatteryWarnVolts = s.BatteryWarnVolts,
+            BatteryStopVolts = s.BatteryStopVolts,
+            RfWarnBelow = device.DefaultRfWarnBelow,
+        };
+        return (new CheckBoard(s.KeypadCount, thresholds), device);
+    }
+
+    private void OnConnectionChanged(bool ok, string detail)
+    {
+        var wasConnected = _connected;
+        _connected = ok;
+        _connectionDetail = detail;
+        if (wasConnected && !ok)
+        {
+            ErrorText = _board.IsChecking
+                ? "受信機との接続が切れました。それまでの応答は残しています。USB を挿し直してください。"
+                : "受信機との接続が切れました。USB を挿し直してください。";
+        }
+        RaiseStatus();
+    }
+
+    private bool TryConnect()
+    {
+        try
+        {
+            _device.Connect();
+            return true;
+        }
+        catch (DeviceException ex)
+        {
+            ErrorText = ex.Message;
+            return false;
+        }
+    }
+
+    public void StartCheck()
+    {
+        if (!TryConnect()) return;
+        try
+        {
+            while (_queue.TryDequeue(out _)) { }
+            _board.Begin();
+            _device.StartMonitoring();
+        }
+        catch (DeviceException ex)
+        {
+            _board.End();
+            ErrorText = ex.Message;
+        }
+        Refresh();
+    }
+
+    public void EndCheck()
+    {
+        DrainQueue();
+        _device.StopMonitoring();
+        _board.End();
+        _lastCheck = DateTime.Now;
+        Refresh();
+    }
+
+    private void RecheckCase()
+    {
+        if (!TryConnect()) return;
+        try
+        {
+            _board.ResetCase(_currentCase);
+            _device.StartMonitoring();
+        }
+        catch (DeviceException ex)
+        {
+            ErrorText = ex.Message;
+        }
+        Refresh();
+    }
+
+    private bool DrainQueue()
+    {
+        var any = false;
+        while (_queue.TryDequeue(out var reading))
+        {
+            _board.Apply(reading);
+            any = true;
+        }
+        return any;
+    }
+
+    private void Tick()
+    {
+        var changed = DrainQueue();
+        if (_board.IsChecking && _board.Summary().WaitingCount == 0)
+        {
+            EndCheck(); // 全台から応答が来たら自動で終える
+            return;
+        }
+        if (changed) Refresh();
+    }
+
+    /// <summary>届いている応答をすぐ画面に反映する（画面の撮影用）。</summary>
+    public void FlushNow()
+    {
+        DrainQueue();
+        Refresh();
+    }
+
+    private void SelectCase(int index)
+    {
+        _currentCase = index;
+        Refresh();
+    }
+
+    private void ToggleSettings()
+    {
+        if (!SettingsOpen)
+        {
+            CountInput = _settings.KeypadCount.ToString(CultureInfo.InvariantCulture);
+            BaseIdInput = _settings.BaseId.ToString(CultureInfo.InvariantCulture);
+            WarnInput = _settings.BatteryWarnVolts.ToString("0.0#", CultureInfo.InvariantCulture);
+            StopInput = _settings.BatteryStopVolts.ToString("0.0#", CultureInfo.InvariantCulture);
+            PracticeInput = _settings.Practice;
+        }
+        SettingsOpen = !SettingsOpen;
+    }
+
+    private void ApplySettings()
+    {
+        if (_board.IsChecking)
+        {
+            ErrorText = "チェック中は設定を変えられません。先にチェックを終えてください。";
+            return;
+        }
+        if (!int.TryParse(CountInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            || !int.TryParse(BaseIdInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var baseId)
+            || !double.TryParse(WarnInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var warn)
+            || !double.TryParse(StopInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var stop))
+        {
+            ErrorText = "設定は半角の数字で入れてください。";
+            return;
+        }
+        var next = _settings with { KeypadCount = count, BaseId = baseId, BatteryWarnVolts = warn, BatteryStopVolts = stop, Practice = PracticeInput };
+        if (next.Validate() is { } problem)
+        {
+            ErrorText = problem;
+            return;
+        }
+        try
+        {
+            next.Save();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            ErrorText = $"設定を保存できませんでした。（{ex.Message}）";
+            return;
+        }
+        _device.Dispose();
+        _settings = next;
+        _connected = false;
+        _lastCheck = null;
+        _currentCase = 0;
+        (_board, _device) = Build(next);
+        ErrorText = "";
+        SettingsOpen = false;
+        if (next.Practice) TryConnect();
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        if (_currentCase >= _board.CaseCount) _currentCase = 0;
+        var cases = _board.Cases();
+        var all = _board.AllStates();
+
+        Tabs.Clear();
+        foreach (var c in cases)
+        {
+            var index = c.Index;
+            var quiet = c.StopCount == 0 && c.WarnCount == 0;
+            var quietText = c.WaitingCount > 0 ? $"応答待ち {c.WaitingCount}"
+                : all[c.From - 1].Verdict == Verdict.NotChecked ? "未チェック" : "異常なし";
+            Tabs.Add(new CaseTabVm(index, $"{c.From}–{c.To}", index == _currentCase,
+                c.StopCount > 0, c.StopCount.ToString(CultureInfo.InvariantCulture),
+                c.WarnCount > 0, c.WarnCount.ToString(CultureInfo.InvariantCulture),
+                quiet, quietText, new RelayCommand(_ => SelectCase(index))));
+        }
+
+        Cells.Clear();
+        Issues.Clear();
+        var current = _board.CaseStates(_currentCase);
+        foreach (var s in current)
+        {
+            Cells.Add(ToCell(s));
+        }
+        foreach (var s in current.Where(s => s.Verdict is Verdict.Stop or Verdict.Warn).OrderBy(s => s.Verdict == Verdict.Stop ? 0 : 1).ThenBy(s => s.KeyId))
+        {
+            Issues.Add(new IssueVm(s.KeyId.ToString(CultureInfo.InvariantCulture), s.Verdict == Verdict.Stop,
+                Texts.VerdictWord(s.Verdict), Texts.CauseDetail(s), Texts.Advice(s.Cause)));
+        }
+        IssuesEmptyText = Issues.Count > 0 ? ""
+            : current.Any(s => s.Verdict == Verdict.Waiting) ? "応答を待っています"
+            : current[0].Verdict == Verdict.NotChecked ? "まだチェックしていません"
+            : "ありません";
+
+        OtherCases.Clear();
+        foreach (var c in cases.Where(c => c.Index != _currentCase && (c.StopCount > 0 || c.WarnCount > 0)))
+        {
+            var index = c.Index;
+            var marks = all.Skip(c.From - 1).Take(c.To - c.From + 1)
+                .Where(s => s.Verdict is Verdict.Stop or Verdict.Warn)
+                .Select(s => new IssueMarkVm(s.Verdict == Verdict.Stop, s.KeyId.ToString(CultureInfo.InvariantCulture)))
+                .ToList();
+            // 行に収まる数だけ番号を出し、残りは台数で示す
+            const int show = 4;
+            if (marks.Count > show)
+            {
+                var rest = marks.Count - show;
+                marks = [.. marks.Take(show), new IssueMarkVm(false, $"ほか{rest}台", HasLamp: false)];
+            }
+            OtherCases.Add(new OtherCaseVm($"{c.From}–{c.To}", marks, new RelayCommand(_ => SelectCase(index)), index));
+        }
+
+        var outOfRange = _board.OutOfRangeIds;
+        OutOfRangeText = outOfRange.Count == 0 ? ""
+            : $"登録した台数（{_board.KeypadCount}台）の外の番号から応答がありました：{string.Join("、", outOfRange.Take(10))}{(outOfRange.Count > 10 ? " ほか" : "")}。台数の設定かキーパッドの番号を確かめてください。";
+
+        var sum = _board.Summary();
+        RespondedText = sum.Responded.ToString(CultureInfo.InvariantCulture);
+        TotalText = $" / {sum.Total}";
+        StopText = sum.StopCount.ToString(CultureInfo.InvariantCulture);
+        WarnText = sum.WarnCount.ToString(CultureInfo.InvariantCulture);
+        StopBrush = sum.StopCount > 0 ? Palette.Red : Palette.Sub;
+        WarnBrush = sum.WarnCount > 0 ? Palette.Amber : Palette.Sub;
+        RaiseStatus();
+        foreach (var name in new[] { nameof(RespondedText), nameof(TotalText), nameof(StopText), nameof(WarnText), nameof(StopBrush),
+                     nameof(WarnBrush), nameof(IssuesEmptyText), nameof(HasIssuesEmptyText), nameof(HasOtherCases),
+                     nameof(OutOfRangeText), nameof(HasOutOfRange), nameof(CanExport) })
+        {
+            Raise(name);
+        }
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private static CellVm ToCell(KeypadState s)
+    {
+        var number = s.KeyId.ToString(CultureInfo.InvariantCulture);
+        return s.Verdict switch
+        {
+            Verdict.Stop => new CellVm(number, Texts.CauseShort(s.Cause), Palette.Red, Palette.White, Palette.Red, true),
+            Verdict.Warn => new CellVm(number, Texts.CauseShort(s.Cause), Palette.Amber, Palette.Dark, Palette.Amber, true),
+            Verdict.Ok => new CellVm(number, "", Palette.Cell, Palette.Sub, Palette.Edge, false),
+            // まだ応答がない台は、応答済みの台より暗くして区別する
+            _ => new CellVm(number, "", Palette.Chassis, Palette.Dim, Palette.Edge, false),
+        };
+    }
+
+    private void RaiseStatus()
+    {
+        foreach (var name in new[] { nameof(DeviceName), nameof(IsPractice), nameof(IsConnected), nameof(ShowConnectButton), nameof(LampBrush),
+                     nameof(ConnectionText), nameof(LastCheckText), nameof(CheckButtonText) })
+        {
+            Raise(name);
+        }
+    }
+
+    private void Raise([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    public void Dispose()
+    {
+        _timer.Stop();
+        _device.Dispose();
+    }
+}

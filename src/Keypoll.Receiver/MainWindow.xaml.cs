@@ -1,0 +1,55 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using Keypoll.Core;
+using Microsoft.Win32;
+
+namespace Keypoll.Receiver;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _vm;
+
+    public MainWindow(MainViewModel vm)
+    {
+        InitializeComponent();
+        _vm = vm;
+        DataContext = vm;
+        Closed += (_, _) => vm.Dispose();
+    }
+
+    /// <summary>画面の撮影で使う、描画の根。</summary>
+    public FrameworkElement RootElement => Root;
+
+    private void Export_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "チェック結果を書き出す",
+            Filter = "CSV ファイル (*.csv)|*.csv",
+            FileName = $"keypoll-check-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            CsvExport.Write(dialog.FileName, _vm.AllStates());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _vm.ErrorText = $"書き出せませんでした。ファイルがほかのソフトで開かれていないか確かめてください。（{ex.Message}）";
+        }
+    }
+
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(CommLog.Folder);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{CommLog.Folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            _vm.ErrorText = $"記録ファイルの場所を開けませんでした。場所：{CommLog.Folder}（{ex.Message}）";
+        }
+    }
+}
