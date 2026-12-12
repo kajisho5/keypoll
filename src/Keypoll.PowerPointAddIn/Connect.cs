@@ -129,6 +129,7 @@ namespace Keypoll.PowerPointAddIn
 
         // PowerPoint の定数（Microsoft の部品の定義で確かめた値）
         private const int MsoTrue = -1, MsoFalse = 0;
+        private const int PpBulletNumbered = 2; // PpBulletType.ppBulletNumbered
         private const int MsoShapeRectangle = 1, MsoShapeRoundedRectangle = 5, MsoShapeOval = 9, MsoShapePentagon = 51;
         private const int MsoTextOrientationHorizontal = 1;
         private const int MsoAnchorMiddle = 3;
@@ -519,6 +520,7 @@ namespace Keypoll.PowerPointAddIn
                     already++;
                     continue;
                 }
+                legacy.FitToAnswerLines(CountNumberedLines(slide));
                 var spec = QuestionSpec.FromTags(Guid.NewGuid().ToString("N"), QuestionSpec.WordOf(legacy.Kind),
                     legacy.Choices.ToString(CultureInfo.InvariantCulture), legacy.Max.ToString(CultureInfo.InvariantCulture),
                     legacy.Correct.ToString(CultureInfo.InvariantCulture), legacy.TimeLimit.ToString(CultureInfo.InvariantCulture), out var problem);
@@ -545,6 +547,36 @@ namespace Keypoll.PowerPointAddIn
                 + "\r\n\r\n元のファイルを残すため、「名前を付けて保存」で別の名前にして保存してください。";
             SetDetail("旧ソフトの質問を " + done.ToString(CultureInfo.InvariantCulture) + " 枚、取り込みました");
             ShowMessage(message);
+        }
+
+        /// <summary>
+        /// 番号つきの箇条書き（①②③ など、PowerPoint が番号を振る形）で並んだ行の数。
+        /// そういう文字の枠がいくつかあれば、いちばん行の多い枠の数。無ければ 0。
+        /// </summary>
+        private static int CountNumberedLines(object slide)
+        {
+            dynamic s = slide;
+            dynamic shapes = s.Shapes;
+            var best = 0;
+            var total = (int)shapes.Count;
+            for (var i = 1; i <= total; i++)
+            {
+                dynamic shape = shapes.Item(i);
+                if ((int)shape.HasTextFrame == MsoFalse) continue;
+                if ((string)shape.Tags.Item(QuestionSpec.TagDrawn) == "1") continue;
+                dynamic range = shape.TextFrame.TextRange;
+                var lines = 0;
+                var paragraphs = (int)range.Paragraphs().Count;
+                for (var p = 1; p <= paragraphs; p++)
+                {
+                    dynamic paragraph = range.Paragraphs(p, 1);
+                    if (((string)paragraph.Text ?? "").Trim().Length == 0) continue;
+                    dynamic bullet = paragraph.ParagraphFormat.Bullet;
+                    if ((int)bullet.Visible != MsoFalse && (int)bullet.Type == PpBulletNumbered) lines++;
+                }
+                if (lines > best) best = lines;
+            }
+            return best;
         }
 
         /// <summary>旧ソフトのタグ。スライドに無ければ、旧ソフトのグラフの図形（powercom_poller）のタグを見る。</summary>

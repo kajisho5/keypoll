@@ -528,6 +528,13 @@ namespace Keypoll.PowerPointAddIn.Tests
             var scale = NewSlide("満足していますか？");
             scale.Tags.Add("ANSWERTYPE", "1");
             scale.Tags.Add("POINT", "0~0~0~0~0~0");
+            // 答えを4つから3つに減らしたスライド：旧ソフトの設定は4つのまま。答えは番号つきの箇条書き
+            var fewer = NewSlide("好きな季節は？");
+            fewer.Shapes.AddBody("答えを1つ選んでください\r押し直すときは C を押してください");
+            fewer.Shapes.AddBody("春\r夏\r秋").Numbered = true;
+            var fewerChart = fewer.Shapes.AddNamed("powercom_poller", "");
+            foreach (var pair in new[] { ("ANSWERTYPE", "1"), ("ELECTNUM", "2"), ("POINT", "~0~0~0~0"), ("ISUSETIMER", "false"), ("COUNTDOWN", "0") })
+                fewerChart.Tags.Add(pair.Item1, pair.Item2);
             // 対応していない種類
             var election = NewSlide("役員を選んでください");
             election.Tags.Add("ANSWERTYPE", "14");
@@ -536,9 +543,10 @@ namespace Keypoll.PowerPointAddIn.Tests
             Press(Ribbon.ImportLegacy);
 
             var message = Assert.Single(_messages);
-            Assert.StartsWith("旧ソフトの質問を 3 枚、取り込みました。", message);
+            Assert.StartsWith("旧ソフトの質問を 4 枚、取り込みました。", message);
+            Assert.Contains("5 枚目：選択肢の数は、旧ソフトの設定では 4 でしたが、スライドの答えが 3 行なので 3 にしました", message);
             Assert.Contains("4 枚目：答えが1つの枠に1行ずつ書かれていない", message);
-            Assert.Contains("5 枚目：この種類の質問（旧ソフトの種類 14）には、まだ対応していません（取り込んでいません）", message);
+            Assert.Contains("6 枚目：この種類の質問（旧ソフトの種類 14）には、まだ対応していません（取り込んでいません）", message);
             Assert.Contains("別の名前にして保存", message);
             _messages.Clear();
 
@@ -558,6 +566,9 @@ namespace Keypoll.PowerPointAddIn.Tests
             Assert.All(Enumerable.Range(1, 5), n => Assert.Single(single.Bars(n)));
             Assert.Equal("–%　正解", single.Drawn.First(s => s.Kind == "text").TextFrame.TextRange.Text);
 
+            Assert.Equal("3", fewer.Tags.Item("KEYPOLL_CHOICES"));
+            Assert.All(Enumerable.Range(1, 3), n => Assert.Single(fewer.Bars(n)));
+
             Assert.Equal("multiChoice", multi.Tags.Item("KEYPOLL_KIND"));
             Assert.Equal("3", multi.Tags.Item("KEYPOLL_CHOICES"));
             Assert.Equal("2", multi.Tags.Item("KEYPOLL_MAX"));
@@ -576,7 +587,7 @@ namespace Keypoll.PowerPointAddIn.Tests
             // もう一度押しても、取り込み済みのスライドの識別子は変わらない
             var id = single.Tags.Item("KEYPOLL_ID");
             Press(Ribbon.ImportLegacy);
-            Assert.StartsWith("旧ソフトの質問を 0 枚、取り込みました。\r\n取り込み済みの 3 枚は、そのままにしました。", Assert.Single(_messages));
+            Assert.StartsWith("旧ソフトの質問を 0 枚、取り込みました。\r\n取り込み済みの 4 枚は、そのままにしました。", Assert.Single(_messages));
             Assert.Equal(id, single.Tags.Item("KEYPOLL_ID"));
         }
 

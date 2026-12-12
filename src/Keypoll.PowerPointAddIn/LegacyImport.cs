@@ -9,6 +9,8 @@ namespace Keypoll.PowerPointAddIn
     /// 旧ソフトは、質問の設定をスライドのタグ（と、図形 powercom_poller のタグ）に持っている。
     /// 読み方は、旧ソフトに付いてくるサンプルのパワポと、旧ソフトのプログラムで確かめた。
     /// 選択肢の数はタグに直には無く、POINT（答えごとの点数。先頭に1つ余分がある）の数から分かる。
+    /// ただし、答えを減らしたあとも POINT が前の数のまま残っているスライドがある（利用者の本番のファイルで確かめた）。
+    /// そのため、スライドに番号つきで並んだ答えの行があれば、その数を優先する（<see cref="FitToAnswerLines"/>）。
     /// </summary>
     internal sealed class LegacyQuestion
     {
@@ -91,6 +93,28 @@ namespace Keypoll.PowerPointAddIn
                 else question.Note = "正解（" + correct + "）は取り込めませんでした。タブの「正解」で選び直してください";
             }
             return question;
+        }
+
+        /// <summary>
+        /// スライドに番号つきの箇条書きで並んでいる答えの行の数に、選択肢の数を合わせる。
+        /// 旧ソフトの設定と食い違うときは、見えている答えの数を使い、そのことを Note に書く。
+        /// 番号つきの行が無い（0）か、選択肢の数として使えない数のときは、何も変えない。
+        /// </summary>
+        public void FitToAnswerLines(int numberedLines)
+        {
+            if (Kind != SpecKind.SingleChoice && Kind != SpecKind.MultiChoice) return;
+            if (numberedLines == Choices || numberedLines < QuestionSpec.MinChoices || numberedLines > QuestionSpec.MaxChoices) return;
+            var text = "選択肢の数は、旧ソフトの設定では " + Choices.ToString(CultureInfo.InvariantCulture)
+                + " でしたが、スライドの答えが " + numberedLines.ToString(CultureInfo.InvariantCulture)
+                + " 行なので " + numberedLines.ToString(CultureInfo.InvariantCulture) + " にしました";
+            Choices = numberedLines;
+            if (Max > Choices) Max = Choices;
+            if (Correct > Choices)
+            {
+                text += "。正解（" + Correct.ToString(CultureInfo.InvariantCulture) + "）は答えの数より大きいため、取り込めませんでした";
+                Correct = 0;
+            }
+            Note = Note == null ? text : Note + "。" + text;
         }
 
         /// <summary>旧ソフトでタイマーを使う設定のときだけ、その秒数。使わない設定、読めない値は 0（なし）。</summary>
