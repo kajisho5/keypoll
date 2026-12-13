@@ -54,7 +54,9 @@ internal static class AddInInstaller
 
         var name = AssemblyName.GetAssemblyName(InstalledPath);
         var version = name.Version?.ToString() ?? throw new AddInException("アドインのファイルからバージョンを読めませんでした。");
-        foreach (var plan in AddInRegistration.Plan(name.FullName, version, InstalledPath))
+        // PowerPoint のアドインの一覧（起動時に読み込む指定）は最後に書く。
+        // 途中で失敗したときに、部品の登録が無いのに「入っています」と出るのを避けるため
+        foreach (var plan in AddInRegistration.Plan(name.FullName, version, InstalledPath).OrderBy(p => p.Path == AddInRegistration.AddInKey ? 1 : 0))
         {
             foreach (var view in Views(plan.BothViews))
             {
