@@ -21,6 +21,8 @@ public static class ReceiverConnection
         if (address.Length > MaxAddressLength) return $"受信機のアドレスは {MaxAddressLength} 文字までで入れてください。";
         foreach (var c in address)
         {
+            // 「,」は、受信機を探すときにアドレスをつなぐ区切り。入っていると、番号とアドレスの並びがずれる
+            if (c == ',') return "受信機のアドレスに「,」は使えません。アドレスは1つだけ入れてください。";
             if (c is < ' ' or > '~') return "受信機のアドレスは、半角の英数字と記号で入れてください。";
         }
         return null;

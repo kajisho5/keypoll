@@ -124,9 +124,17 @@ public class LanLinkTests
         Assert.Equal(1, joined.Tally.Responded);
         Assert.Single(host.History());
 
-        // 締め切ったあとの合流は、新しい回になる（やり直し）
+        // 締め切ったあとの合流は、やり直さずに、締め切った回の集計を返す（空の回で結果を隠さない）
         host.Handle(new LinkRequest { Type = "close" });
-        Assert.Equal(2, host.Handle(new LinkRequest { Type = "start", Question = Single, Join = true }).Tally!.Round);
+        var late = host.Handle(new LinkRequest { Type = "start", Question = Single, Join = true });
+        Assert.True(late.Ok);
+        Assert.Equal(1, late.Tally!.Round);
+        Assert.False(late.Tally.IsOpen);
+        Assert.Equal(1, late.Tally.Responded);
+        Assert.Single(host.History());
+
+        // やり直すのは、合流ではない受付開始だけ
+        Assert.Equal(2, host.Handle(new LinkRequest { Type = "start", Question = Single }).Tally!.Round);
     }
 
     [Fact]

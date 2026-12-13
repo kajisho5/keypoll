@@ -56,7 +56,12 @@ public static class LanLink
 public sealed class LanLinkServer : IAsyncDisposable
 {
     private const int MaxConnections = 32;
-    private static readonly TimeSpan ExchangeLimit = TimeSpan.FromSeconds(5);
+    /// <summary>つないでから、頼みごとと確かめの値を送り終えるまでに待つ時間。頼みごとを処理する時間は数えない。</summary>
+    private static readonly TimeSpan DefaultReadLimit = TimeSpan.FromSeconds(5);
+    /// <summary>返事を送り終えるまでに待つ時間。</summary>
+    private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(5);
+    private readonly TimeSpan _readLimit;
+    private readonly Action<string>? _onProblem;
     private readonly LinkServer _inner;
     private readonly string _key;
     private readonly TcpListener _listener;
@@ -65,9 +70,15 @@ public sealed class LanLinkServer : IAsyncDisposable
     private Task? _loop;
 
     /// <param name="port">0 なら空いている番号を使う（テスト用）。</param>
-    public LanLinkServer(Func<LinkRequest, LinkResponse> handler, int port, string key, IPAddress? address = null)
+    /// <param name="onProblem">窓口で起きた問題の知らせ先（記録ファイルなど）。</param>
+    /// <param name="readLimit">相手が頼みごとを送り終えるまでに待つ時間。省くと 5 秒（短くするのはテスト用）。</param>
+    public LanLinkServer(Func<LinkRequest, LinkResponse> handler, int port, string key, IPAddress? address = null,
+        Action<string>? onProblem = null, TimeSpan? readLimit = null)
     {
         if (LanLink.ValidateKey(key) is { } problem) throw new ArgumentException(problem, nameof(key));
+        if (readLimit is { } given && given <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(readLimit));
+        _onProblem = onProblem;
+        _readLimit = readLimit ?? DefaultReadLimit;
         _inner = new LinkServer(handler);
         _key = key;
         _listener = new TcpListener(address ?? IPAddress.Any, port);
@@ -115,20 +126,42 @@ public sealed class LanLinkServer : IAsyncDisposable
         try
         {
             using (client)
-            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                limit.CancelAfter(ExchangeLimit);
                 client.NoDelay = true;
                 var stream = client.GetStream();
                 var nonce = LanLink.NewNonce();
-                await LinkProtocol.WriteLineAsync(stream, nonce, limit.Token).ConfigureAwait(false);
-                var line = await LinkProtocol.ReadLineAsync(stream, limit.Token).ConfigureAwait(false);
-                var mac = line is null ? null : await LinkProtocol.ReadLineAsync(stream, limit.Token).ConfigureAwait(false);
+                string? line, mac;
+                // 時間の制限は「相手が送り終えるまで」と「返事を送り終えるまで」に分けて掛ける。
+                // 頼みごとの処理（機器を待つことがある）まで数えると、処理は終わったのに返事だけ届かないことが起きる
+                using (var reading = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    reading.CancelAfter(_readLimit);
+                    await LinkProtocol.WriteLineAsync(stream, nonce, reading.Token).ConfigureAwait(false);
+                    line = await LinkProtocol.ReadLineAsync(stream, reading.Token).ConfigureAwait(false);
+                    mac = line is null ? null : await LinkProtocol.ReadLineAsync(stream, reading.Token).ConfigureAwait(false);
+                }
                 if (line is null || mac is null) return;
-                var response = LanLink.MacMatches(_key, nonce, line, mac)
-                    ? _inner.Handle(line)
-                    : LinkResponse.Fail("合言葉が合いません。サーバー PC の受信機アプリの「設定」にある合言葉を入れてください。");
-                await LinkProtocol.WriteLineAsync(stream, JsonSerializer.Serialize(response, LinkProtocol.Json), limit.Token).ConfigureAwait(false);
+                LinkResponse response;
+                if (!LanLink.MacMatches(_key, nonce, line, mac))
+                {
+                    response = LinkResponse.Fail("合言葉が合いません。サーバー PC の受信機アプリの「設定」にある合言葉を入れてください。");
+                }
+                else
+                {
+                    try
+                    {
+                        response = _inner.Handle(line);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        // 黙って切らない。記録に残し、頼んだ側にも失敗を返す（同じ PC の窓口と同じ扱い）
+                        _onProblem?.Invoke($"頼みごとの処理に失敗 {ex}");
+                        response = LinkResponse.Fail($"受信機アプリの中で問題が起きました。（{ex.Message}）");
+                    }
+                }
+                using var writing = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                writing.CancelAfter(WriteLimit);
+                await LinkProtocol.WriteLineAsync(stream, JsonSerializer.Serialize(response, LinkProtocol.Json), writing.Token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or SocketException)

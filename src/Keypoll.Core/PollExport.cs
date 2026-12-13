@@ -124,7 +124,7 @@ public static class PollExport
     /// <summary>名前が .xlsx で終わるなら Excel 形式で書く。</summary>
     public static bool IsXlsx(string path) => string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>集計と、台ごとの回答を、Excel の1つのファイル（シート2枚）に書く。小数は 0.001 の位までにそろえる（CSV と同じ）。</summary>
+    /// <summary>集計と、台ごとの回答を、Excel の1つのファイル（シート2枚）に書く。小数は 0.001 の位までにそろえる（CSV と同じ四捨五入）。</summary>
     public static void WriteXlsx(string path, IReadOnlyList<PollRound> rounds, Roster? roster = null) =>
         XlsxWriter.Write(path,
         [
@@ -133,7 +133,7 @@ public static class PollExport
         ]);
 
     private static IReadOnlyList<IReadOnlyList<object?>> Rounded(IReadOnlyList<IReadOnlyList<object?>> rows) =>
-        [.. rows.Select(row => (IReadOnlyList<object?>)[.. row.Select(cell => cell is double number ? Math.Round(number, 3) : cell)])];
+        [.. rows.Select(row => (IReadOnlyList<object?>)[.. row.Select(cell => cell is double number ? Math.Round(number, 3, MidpointRounding.AwayFromZero) : cell)])];
 
     /// <summary>集計と、台ごとの回答を、2つの CSV ファイルに書く。回答のファイルの場所を返す。</summary>
     public static string Write(string summaryPath, IReadOnlyList<PollRound> rounds, Roster? roster = null)

@@ -107,6 +107,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
             startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting(), firstKeypad: () => _board!.FirstKeypad,
             checkReport: () => _checkReport, startCheck: () => _dispatcher.Invoke(StartCheckFromLink));
+        // 締切のときに機器を止められなかった、など。回は閉じてあるが、黙らずに記録と画面に出す
+        _pollHost.Problem += problem =>
+        {
+            _log.Write("投票：" + problem);
+            _dispatcher.BeginInvoke(() => ErrorText = problem);
+        };
         _pollHost.Submitted += (round, press, result) => Journal(() => _journal.Press(_settings.Practice, round, press, result));
         _pollHost.RoundChanged += round =>
         {
@@ -224,7 +230,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         try
         {
-            var server = new LanLinkServer(_pollHost.Handle, lanPort, lanKey);
+            var server = new LanLinkServer(_pollHost.Handle, lanPort, lanKey, onProblem: problem => _log.Write("LAN の窓口：" + problem));
             server.Start();
             _lanServer = server;
         }
@@ -480,6 +486,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public IReadOnlyList<KeypadState> AllStates() => _board.AllStates();
     /// <summary>いちばん小さいキーパッドの番号。</summary>
     public int FirstKeypad => _board.FirstKeypad;
+    public int LastKeypad => _board.LastKeypad;
 
     private (CheckBoard, IKeypadDevice) Build(AppSettings s)
     {
