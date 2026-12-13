@@ -77,6 +77,16 @@ namespace Keypoll.PowerPointAddIn
         /// <summary>選べる制限時間（秒）。0 は「なし」。受信機アプリが受け付けるのは 1〜3600 秒。</summary>
         public static readonly int[] TimeLimits = { 0, 10, 15, 20, 30, 45, 60, 90, 120, 180 };
 
+        /// <summary>
+        /// バックアップ（見るだけ）の PC から見て、受付が閉じたのは制限時間が来たためか（メイン PC が締切を押したのではなく）。
+        /// 受信機アプリの返事には閉じた理由が無いので、受付中に見た残りの秒数から決めた「時間が来る時刻」で見分ける。
+        /// 残りの秒数は切り上げなので、本当の時刻はそれより 1 秒まで早い。その分だけ早めに「時間が来た」とみなす
+        /// （時間が来る直前の 1 秒にメイン PC が締切を押したときは、見分けられない）。
+        /// </summary>
+        /// <param name="due">受付中に見た残りの秒数から決めた、時間が来る時刻。受付中を一度も見ていなければ null。</param>
+        public static bool ClosedByTimeLimit(System.DateTime? due, System.DateTime now) =>
+            due.HasValue && now >= due.Value.AddSeconds(-1);
+
         public static string TimeLimitLabel(int seconds) =>
             seconds == 0 ? "なし" : seconds.ToString(CultureInfo.InvariantCulture) + " 秒";
 

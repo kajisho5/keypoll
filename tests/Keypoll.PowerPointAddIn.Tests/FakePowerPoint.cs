@@ -290,15 +290,20 @@ namespace Keypoll.PowerPointAddIn.Tests
 
     public sealed class FakeSlide
     {
+        private readonly FakeShapes _shapes = new FakeShapes();
+
         internal FakeSlide(FakePresentation parent)
         {
-            Shapes.Removed = gone => TimeLine.MainSequence.Effects.RemoveAll(e => e.Shape == gone);
+            _shapes.Removed = gone => TimeLine.MainSequence.Effects.RemoveAll(e => e.Shape == gone);
             Parent = parent;
         }
 
+        /// <summary>テスト用：消されたスライド。本物と同じように、中の図形に触ると失敗させる。</summary>
+        internal bool Gone;
+
         public FakePresentation Parent { get; }
         public FakeTags Tags { get; } = new FakeTags();
-        public FakeShapes Shapes { get; } = new FakeShapes();
+        public FakeShapes Shapes => Gone ? throw new System.Runtime.InteropServices.COMException("スライドがありません（消されています）") : _shapes;
         public FakeTimeLine TimeLine { get; } = new FakeTimeLine();
         public int SlideIndex => Parent.Slides.IndexOf(this);
 
