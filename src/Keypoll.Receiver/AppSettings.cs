@@ -28,6 +28,12 @@ public sealed record AppSettings
     public int LanPort { get; init; } = LanLink.DefaultPort;
     /// <summary>ほかの PC のアドインに入れてもらう合言葉。</summary>
     public string LanKey { get; init; } = "";
+    /// <summary>
+    /// この起動のあいだだけ開く LAN の窓口（keypoll.exe --lan-port 番号 --lan-key 合言葉）。
+    /// 設定ファイルには保存しない。これがあるあいだは、保存してある LAN の設定より優先する。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LanOverride? LanForThisRun { get; init; }
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "keypoll");
@@ -45,7 +51,8 @@ public sealed record AppSettings
             if (kit is null) return "機材の組の一覧が読めません。";
             if (kit.Validate() is { } kitProblem) return $"機材の組「{kit.Name}」：{kitProblem}";
         }
-        if (BatteryWarnVolts is < 0.5 or > 5 || BatteryStopVolts is < 0.5 or > 5) return "電池の電圧は 0.5 から 5 の間で入れてください。";
+        if (!double.IsFinite(BatteryWarnVolts) || !double.IsFinite(BatteryStopVolts)
+            || BatteryWarnVolts is < 0.5 or > 5 || BatteryStopVolts is < 0.5 or > 5) return "電池の電圧は 0.5 から 5 の間で入れてください。";
         if (ConnectionMode is not (ReceiverConnection.Usb or ReceiverConnection.Network)) return "受信機とのつなぎ方は、USB か LAN を選んでください。";
         if (ConnectionMode == ReceiverConnection.Network && !Practice && ReceiverConnection.ValidateAddress(NetworkAddress) is { } addressProblem) return addressProblem;
         if (LanEnabled && (LanLink.ValidatePort(LanPort) ?? LanLink.ValidateKey(LanKey)) is { } lanProblem) return lanProblem;
@@ -60,14 +67,30 @@ public sealed record AppSettings
         try
         {
             var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
-            if (loaded is not null && loaded.Validate() is null) return (loaded, null);
+            if (loaded is not null)
+            {
+                // 手で書き換えたファイルで、文字の欄が null になっていても落ちないよう、空の文字に直す
+                loaded = loaded with { LanKey = loaded.LanKey ?? "", NetworkAddress = loaded.NetworkAddress ?? "" };
+                if (loaded.Validate() is null) return (loaded, null);
+            }
         }
         catch (JsonException)
         {
             // 下でまとめて扱う
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (new AppSettings(), $"設定ファイルを開けなかったため、初期値で起動しました。場所：{FilePath}（{ex.Message}）");
+        }
         var backup = FilePath + ".broken";
-        File.Copy(FilePath, backup, overwrite: true);
+        try
+        {
+            File.Copy(FilePath, backup, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (new AppSettings(), $"設定ファイルが読めなかったため、初期値で起動しました。元のファイルの写しは残せませんでした。場所：{FilePath}（{ex.Message}）");
+        }
         return (new AppSettings(), $"設定ファイルが読めなかったため、初期値で起動しました。元のファイルは {backup} に残しています。");
     }
 
@@ -79,3 +102,6 @@ public sealed record AppSettings
         File.Move(temp, FilePath, overwrite: true);
     }
 }
+
+/// <summary>この起動のあいだだけ開く LAN の窓口の、ポート番号と合言葉。</summary>
+public sealed record LanOverride(int Port, string Key);

@@ -91,6 +91,8 @@ public sealed class LinkServer : IAsyncDisposable
     private Task? _loop;
 
     private readonly Action<string>? _onProblem;
+    /// <summary>窓口を作れなかった、受け付けに失敗した、のあとに待つ時間。</summary>
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
 
     /// <param name="onProblem">窓口で起きた問題の知らせ先（記録ファイルなど）。</param>
     public LinkServer(Func<LinkRequest, LinkResponse> handler, string pipeName = LinkProtocol.DefaultPipeName, Action<string>? onProblem = null)
@@ -106,25 +108,38 @@ public sealed class LinkServer : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            NamedPipeServerStream? pipe = null;
             try
             {
+                // 窓口を作る所でも失敗することがある（同じ名前の窓口を、別の権限のソフトが持っている、など）
+                pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                await pipe.DisposeAsync().ConfigureAwait(false);
+                if (pipe is not null) await pipe.DisposeAsync().ConfigureAwait(false);
                 return;
             }
-            catch (IOException ex)
+            catch (Exception ex)
             {
-                // 相手がつないですぐ切った、など。この1回だけあきらめて、窓口は開け続ける（ここで抜けると、二度とつながらなくなる）
-                _onProblem?.Invoke($"接続の受け付けに失敗（続けて待つ） {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}");
-                await pipe.DisposeAsync().ConfigureAwait(false);
+                // 相手がつないですぐ切った、窓口を作れなかった、など。この1回だけあきらめて、窓口は開け続ける
+                // （ここで抜けると、二度とつながらなくなる）。作れないときに休みなく繰り返さないよう、少し待つ
+                var step = pipe is null ? "窓口を作れなかった" : "接続の受け付けに失敗";
+                _onProblem?.Invoke($"{step}（少し待って、続けて待つ） {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}");
+                if (pipe is not null) await pipe.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(RetryDelay, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return; // 止められた
+                }
                 continue;
             }
-            _ = Task.Run(() => ServeAsync(pipe, ct), ct);
+            var connected = pipe;
+            _ = Task.Run(() => ServeAsync(connected, ct), ct);
         }
     }
 
@@ -265,6 +280,11 @@ public sealed class PollHost
     public event Action<PollRound, KeyPress, AcceptResult>? Submitted;
     /// <summary>受付が始まった、または締め切られた。</summary>
     public event Action<PollRound>? RoundChanged;
+    /// <summary>
+    /// 頼みごとは果たしたが、途中で問題があった（例：締め切ったが、機器の受け取りを止められなかった）。
+    /// 引数は、記録ファイルや画面にそのまま出せる日本語。鍵を放してから、頼みごとを処理したスレッドで知らせる。
+    /// </summary>
+    public event Action<string>? Problem;
 
     /// <summary>これまでの受付のすべて（古い順）。</summary>
     /// <summary>今、投票を受け付けている。</summary>
@@ -301,19 +321,42 @@ public sealed class PollHost
     public LinkResponse Handle(LinkRequest request)
     {
         var changed = new List<PollRound>();
+        var problems = new List<string>();
         try
         {
             lock (_handleGate)
             {
-                ExpireIfDue(changed);
-                var response = HandleCore(request, changed);
+                ExpireIfDue(changed, problems);
+                var response = HandleCore(request, changed, problems);
                 return response.Tally is { IsOpen: true } tally ? response with { Tally = tally with { SecondsLeft = SecondsLeft(tally) } } : response;
             }
         }
         finally
         {
             // 知らせは、鍵を放してから出す（受け取った側が集計を読みに来ても固まらないように）
+            foreach (var problem in problems) Problem?.Invoke(problem);
             foreach (var round in changed) RoundChanged?.Invoke(round);
+        }
+    }
+
+    /// <summary>
+    /// 機器に投票の受け取りを止めさせてから、受付を閉じる。機器が止まらなくても、受付は必ず閉じる
+    /// （開いたまま残ると、次の機器チェックも始められなくなる）。止められなかったことは <see cref="Problem"/> で知らせる。
+    /// </summary>
+    private void StopAndClose(PollRound round, DateTimeOffset closedAt, List<PollRound> changed, List<string> problems)
+    {
+        try
+        {
+            _stopVoting?.Invoke();
+        }
+        catch (DeviceException ex)
+        {
+            problems.Add($"質問「{round.Question.Id}」の受付は締め切りましたが、機器の受け取りを止められませんでした。（{ex.Message}）");
+        }
+        finally
+        {
+            round.Close(closedAt);
+            changed.Add(round);
         }
     }
 
@@ -321,14 +364,12 @@ public sealed class PollHost
         round is { IsOpen: true, Question.TimeLimitSeconds: { } limit, OpenedAt: { } opened } && _now() >= opened.AddSeconds(limit);
 
     /// <summary>制限時間を過ぎた受付を締め切る。アドインが締切を送ってこなくても、時間どおりの時刻で閉じる。</summary>
-    private void ExpireIfDue(List<PollRound> changed)
+    private void ExpireIfDue(List<PollRound> changed, List<string> problems)
     {
         PollRound? due;
         lock (_gate) { due = _current is { } current && IsDue(current) ? current : null; }
         if (due is null) return;
-        _stopVoting?.Invoke();
-        due.Close(due.OpenedAt!.Value.AddSeconds(due.Question.TimeLimitSeconds!.Value));
-        changed.Add(due);
+        StopAndClose(due, due.OpenedAt!.Value.AddSeconds(due.Question.TimeLimitSeconds!.Value), changed, problems);
     }
 
     private int? SecondsLeft(PollTally tally)
@@ -351,7 +392,7 @@ public sealed class PollHost
         lock (_gate) { return _history.LastOrDefault(r => r.Question.Id == questionId); }
     }
 
-    private LinkResponse HandleCore(LinkRequest request, List<PollRound> changed)
+    private LinkResponse HandleCore(LinkRequest request, List<PollRound> changed, List<string> problems)
     {
         var current = Current();
         switch (request.Type)
@@ -367,8 +408,15 @@ public sealed class PollHost
             case "start":
                 if (!_deviceConnected()) return LinkResponse.Fail("受信機がつながっていません。受信機アプリで接続を確かめてください。");
                 var question = request.Question!;
-                if (request.Join == true && current is { IsOpen: true } && current.Question.Id == question.Id)
-                    return new LinkResponse { Ok = true, Tally = current.Tally() };
+                if (request.Join == true)
+                {
+                    if (current is { IsOpen: true } && current.Question.Id == question.Id)
+                        return new LinkResponse { Ok = true, Tally = current.Tally() };
+                    // 同じ質問のいちばん新しい回が、もう締め切ってある（時間切れを含む）。合流ではやり直さず、その集計を返す。
+                    // ここで新しい回を始めると、空の回が前の結果を隠してしまう。やり直すのは、join なしの start だけ
+                    if (Latest(question.Id) is { IsOpen: false, ClosedAt: not null } finished)
+                        return new LinkResponse { Ok = true, Tally = finished.Tally() };
+                }
                 try
                 {
                     _startVoting?.Invoke(question);
@@ -402,9 +450,7 @@ public sealed class PollHost
                         : LinkResponse.Fail("この質問は、まだ受け付けていません。");
                 }
                 if (!current.IsOpen) return new LinkResponse { Ok = true, Tally = current.Tally() };
-                _stopVoting?.Invoke();
-                current.Close(_now());
-                changed.Add(current);
+                StopAndClose(current, _now(), changed, problems);
                 return new LinkResponse { Ok = true, Tally = current.Tally() };
             case "tally":
                 if (request.QuestionId is { } wanted)

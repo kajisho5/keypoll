@@ -36,23 +36,69 @@ public partial class App : Application
             return;
         }
 
+        // ふつうの起動は1つだけにする。2つ動くと、アドインの頼みごとが2つに散って、集計が食い違う
+        if (!TakeSingleInstance())
+        {
+            Console.Error.WriteLine("keypoll はもう起動しています。");
+            MessageBox.Show("keypoll はもう起動しています。\n\n先に開いている keypoll の画面を使ってください（タスクバーにあります）。", "keypoll", MessageBoxButton.OK, MessageBoxImage.Information);
+            Shutdown(3);
+            return;
+        }
+
         var (settings, notice) = AppSettings.Load();
         // 自動ビルドの中の確認で使う：保存した設定を変えずに、この起動だけ LAN の窓口を開く
         if (ArgValue(e.Args, "--lan-port") is { } lanPort && ArgValue(e.Args, "--lan-key") is { } lanKey)
         {
-            settings = settings with { LanEnabled = true, LanPort = int.Parse(lanPort, System.Globalization.CultureInfo.InvariantCulture), LanKey = lanKey };
-            if (settings.Validate() is { } problem)
+            var port = int.Parse(lanPort, System.Globalization.CultureInfo.InvariantCulture);
+            if ((LanLink.ValidatePort(port) ?? LanLink.ValidateKey(lanKey)) is { } problem)
             {
                 Console.Error.WriteLine(problem);
                 Shutdown(2);
                 return;
             }
+            // 保存する設定とは別に持つ（この起動のあいだに設定を保存しても、ファイルには入らない）
+            settings = settings with { LanForThisRun = new LanOverride(port, lanKey) };
         }
         var mainVm = new MainViewModel(settings, notice, Dispatcher);
         mainVm.LoadSavedRoster();
         var window = new MainWindow(mainVm);
         MainWindow = window;
         window.Show();
+    }
+
+    private const string SingleInstanceName = @"Local\keypoll-receiver-single-instance";
+    private Mutex? _single;
+    private bool _singleOwned;
+
+    /// <summary>
+    /// 「起動しているのはこの1つ」という印を取る。取れなければ false（もう1つ動いている）。
+    /// 前の keypoll を止めた直後は、Windows が片づけ終わるまで少し待つ。
+    /// 前の keypoll が印を放さないまま終わっていたとき（強制終了）は、取れたものとして扱う。
+    /// </summary>
+    private bool TakeSingleInstance()
+    {
+        _single = new Mutex(initiallyOwned: false, SingleInstanceName);
+        try
+        {
+            _singleOwned = _single.WaitOne(TimeSpan.FromSeconds(3));
+        }
+        catch (AbandonedMutexException)
+        {
+            _singleOwned = true;
+        }
+        return _singleOwned;
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (_singleOwned)
+        {
+            _singleOwned = false;
+            _single?.ReleaseMutex();
+        }
+        _single?.Dispose();
+        _single = null;
+        base.OnExit(e);
     }
 
     /// <summary>予期しない失敗は、記録して知らせてから終了する。黙って続けない。</summary>

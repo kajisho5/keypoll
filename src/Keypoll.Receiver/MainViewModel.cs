@@ -107,6 +107,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _pollHost = new PollHost(() => _board!.KeypadCount, () => _connected,
             startVoting: q => _device!.StartVoting(q), stopVoting: () => _device!.StopVoting(), firstKeypad: () => _board!.FirstKeypad,
             checkReport: () => _checkReport, startCheck: () => _dispatcher.Invoke(StartCheckFromLink));
+        // 締切のときに機器を止められなかった、など。回は閉じてあるが、黙らずに記録と画面に出す
+        _pollHost.Problem += problem =>
+        {
+            _log.Write("投票：" + problem);
+            _dispatcher.BeginInvoke(() => ErrorText = problem);
+        };
         _pollHost.Submitted += (round, press, result) => Journal(() => _journal.Press(_settings.Practice, round, press, result));
         _pollHost.RoundChanged += round =>
         {
@@ -214,25 +220,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             old.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
             _lanServer = null;
         }
-        if (!s.LanEnabled)
+        // 起動のときに「この起動だけ」の窓口を指定されていれば、保存してある設定より優先する
+        var lanPort = s.LanForThisRun?.Port ?? s.LanPort;
+        var lanKey = s.LanForThisRun?.Key ?? s.LanKey;
+        if (s.LanForThisRun is null && !s.LanEnabled)
         {
             LanText = "LAN の窓口：閉じています（この PC の PowerPoint からだけ使えます）";
             return null;
         }
         try
         {
-            var server = new LanLinkServer(_pollHost.Handle, s.LanPort, s.LanKey);
+            var server = new LanLinkServer(_pollHost.Handle, lanPort, lanKey, onProblem: problem => _log.Write("LAN の窓口：" + problem));
             server.Start();
             _lanServer = server;
         }
         catch (System.Net.Sockets.SocketException ex)
         {
             LanText = "LAN の窓口：開けませんでした";
-            return $"LAN の窓口を開けませんでした。ポート番号 {s.LanPort} をほかのソフトが使っているときは、「設定」で別の番号にしてください。（{ex.Message}）";
+            return $"LAN の窓口を開けませんでした。ポート番号 {lanPort} をほかのソフトが使っているときは、「設定」で別の番号にしてください。（{ex.Message}）";
         }
         var addresses = LocalAddresses();
         LanText = "LAN の窓口：開いています　この PC のアドレス："
-            + (addresses.Count > 0 ? string.Join("、", addresses.Select(a => s.LanPort == LanLink.DefaultPort ? a : $"{a}:{s.LanPort}")) : "見つかりません（LAN ケーブルを確かめてください）");
+            + (addresses.Count > 0 ? string.Join("、", addresses.Select(a => lanPort == LanLink.DefaultPort ? a : $"{a}:{lanPort}")) : "見つかりません（LAN ケーブルを確かめてください）");
         return null;
     }
 
@@ -299,14 +308,22 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ErrorText = "チェック中は取り込めません。先にチェックを終えてください。";
             return;
         }
+        if (_pollHost.IsAccepting)
+        {
+            // 取り込むと機器を作り直すので、受付中の投票が止まってしまう
+            ErrorText = "投票の受付中は取り込めません。投票を締め切ってから、もう一度押してください。";
+            return;
+        }
         try
         {
             var folder = VendorLibrary.ExtractFromInstaller(msiPath, VendorLibrary.DefaultFolder);
             var next = _settings with { VendorFolder = folder };
             next.Save();
+            EndScan();
             _device.Dispose();
             _settings = next;
             _connected = false;
+            _lastCheck = null; // 盤面を作り直すので、前のチェックの時刻は残さない
             (_board, _device) = Build(next);
             if (next.Practice) TryConnect();
             ErrorText = "";
@@ -469,6 +486,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public IReadOnlyList<KeypadState> AllStates() => _board.AllStates();
     /// <summary>いちばん小さいキーパッドの番号。</summary>
     public int FirstKeypad => _board.FirstKeypad;
+    public int LastKeypad => _board.LastKeypad;
 
     private (CheckBoard, IKeypadDevice) Build(AppSettings s)
     {
@@ -498,21 +516,35 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 ? "受信機との接続が切れました。それまでの応答は残しています。USB を挿し直してください。"
                 : "受信機との接続が切れました。USB を挿し直してください。";
         }
+        else if (!ok)
+        {
+            // つながる前の失敗も、理由を画面に出す（記録ファイルにしか残らないと、何が起きたか分からない）
+            ErrorText = $"受信機につながりませんでした：{detail}。ケーブル、受信機の電源、「設定」の値を確かめてから「接続」を押すと、つなぎ直します。";
+        }
         RaiseStatus();
+    }
+
+    /// <summary>受信機につなぐ。つなげなかったら理由を返す。</summary>
+    private string? ConnectProblem()
+    {
+        // 受信機との接続は1つだけにする。探している最中に、もう1本開かない
+        if (_scan is not null) return "受信機を探している途中です。終わるまで少し待ってから、もう一度押してください。";
+        try
+        {
+            _device.Connect();
+            return null;
+        }
+        catch (DeviceException ex)
+        {
+            return ex.Message;
+        }
     }
 
     private bool TryConnect()
     {
-        try
-        {
-            _device.Connect();
-            return true;
-        }
-        catch (DeviceException ex)
-        {
-            ErrorText = ex.Message;
-            return false;
-        }
+        if (ConnectProblem() is not { } problem) return true;
+        ErrorText = problem;
+        return false;
     }
 
     /// <summary>アドインに返す機器チェックのまとめ。画面のスレッドで作り、窓口のスレッドから読む。</summary>
@@ -523,32 +555,52 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_board.IsChecking) return "機器チェックは、もう始まっています。";
         if (_scan is not null) return "受信機アプリが受信機を探している途中です。少し待ってから、もう一度押してください。";
-        StartCheck();
-        if (_board.IsChecking) return null;
-        return ErrorText.Length > 0 ? ErrorText : "機器チェックを始められませんでした。受信機アプリの画面を確かめてください。";
+        var problem = StartCheckProblem();
+        if (problem is not null) ErrorText = problem;
+        Refresh();
+        return problem;
     }
 
     public void StartCheck()
     {
-        if (!TryConnect()) return;
+        if (StartCheckProblem() is { } problem) ErrorText = problem;
+        Refresh();
+    }
+
+    /// <summary>
+    /// 全台のチェックを始める。始められなかったら理由を返す。
+    /// 機器を先に始め、うまくいってから盤面を「応答待ち」に戻す。始められなかったときに、前の結果を消さないため。
+    /// </summary>
+    private string? StartCheckProblem()
+    {
+        if (_pollHost.IsAccepting) return "投票の受付中は、機器チェックを始められません。投票を締め切ってから、もう一度押してください。";
+        if (ConnectProblem() is { } connectProblem) return connectProblem;
         try
         {
+            // 前のチェックの残りを捨ててから始める。始めたあとに届く応答は、下の Begin のあとで盤面に入る
             while (_queue.TryDequeue(out _)) { }
-            _board.Begin();
             _device.StartMonitoring();
         }
         catch (DeviceException ex)
         {
-            _board.End();
-            ErrorText = ex.Message;
+            return ex.Message;
         }
-        Refresh();
+        _board.Begin();
+        return null;
     }
 
     public void EndCheck()
     {
         DrainQueue();
-        _device.StopMonitoring();
+        try
+        {
+            _device.StopMonitoring();
+        }
+        catch (DeviceException ex)
+        {
+            // 機器を止められなくても、画面のチェックは終える（応答はここまでの分で確定する）
+            ErrorText = ex.Message;
+        }
         _board.End();
         _lastCheck = DateTime.Now;
         Refresh();
@@ -556,11 +608,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void RecheckCase()
     {
+        if (_pollHost.IsAccepting)
+        {
+            ErrorText = "投票の受付中は、機器チェックを始められません。投票を締め切ってから、もう一度押してください。";
+            return;
+        }
         if (!TryConnect()) return;
         try
         {
-            _board.ResetCase(_currentCase);
+            // 機器を先に始める。始められなかったときに、このケースを「応答待ち」のまま残さないため
             _device.StartMonitoring();
+            _board.ResetCase(_currentCase);
         }
         catch (DeviceException ex)
         {
@@ -580,8 +638,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         return any;
     }
 
+    private bool _logFailureShown;
+
+    /// <summary>記録ファイルに書けていないことを、1回だけ画面に出す。ほかの知らせが出ているあいだは、それが消えるまで待つ。</summary>
+    private void ShowLogFailureOnce()
+    {
+        if (_logFailureShown || ErrorText.Length > 0 || _log.Failure is not { } reason) return;
+        _logFailureShown = true;
+        ErrorText = $"記録ファイルに書けていません。接続と投票は続いています。ほかのソフトで記録ファイルを開いていたら閉じてください。場所：{_log.FilePath}（{reason}）";
+    }
+
     private void Tick()
     {
+        ShowLogFailureOnce();
         var changed = DrainQueue();
         if (_board.IsChecking && _board.Summary().WaitingCount == 0)
         {
@@ -632,6 +701,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (_board.IsChecking)
         {
             ErrorText = "チェック中は設定を変えられません。先にチェックを終えてください。";
+            return;
+        }
+        if (_pollHost.IsAccepting)
+        {
+            // 設定を変えると機器を作り直すので、受付中の投票が止まってしまう
+            ErrorText = "投票の受付中は設定を変えられません。投票を締め切ってから、もう一度押してください。";
             return;
         }
         if (!int.TryParse(CountInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)

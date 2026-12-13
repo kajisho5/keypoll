@@ -58,6 +58,8 @@ public sealed class SunVoteDevice : IKeypadDevice
     private QuestionKind _votingKind;
     private object? _connection;
     private object? _monitor;
+    /// <summary>受信機が「つながった」以外を知らせてきた。次の <see cref="Connect"/> で、閉じてから開き直す。</summary>
+    private bool _needsReopen;
 
     /// <param name="vendorFolder">通信部品（SunVote.dll）があるフォルダ。null なら PC に登録済みの部品を使う。</param>
     /// <param name="mode">つなぎ方。旧ソフトの設定ファイルでは 0=シリアル、1=USB、2=ネットワーク。</param>
@@ -114,6 +116,7 @@ public sealed class SunVoteDevice : IKeypadDevice
     {
         if (_connection is null) throw new DeviceException("受信機につながっていません。先に「接続」を押してください。");
         StopVotingCore(resumeCheck: false);
+        object? created = null;
         try
         {
             // メーカーのサンプルは、投票を始める前に機器チェックを止めている。同じ順にする
@@ -129,7 +132,7 @@ public sealed class SunVoteDevice : IKeypadDevice
             {
                 // 設定の値は、旧ソフトが同じ種類の質問で入れている値に合わせてある
                 case QuestionKind.SingleChoice:
-                    voting = Create(ClsidChoices);
+                    voting = created = Create(ClsidChoices);
                     events = IidChoicesEvents;
                     handler = _onAnswer;
                     SetProperty(voting, "BaseConnection", _connection);
@@ -143,7 +146,7 @@ public sealed class SunVoteDevice : IKeypadDevice
                     break;
                 case QuestionKind.MultiChoice: // 旧ソフトは、複数選ぶ質問も数字入力の機能で受けている
                 case QuestionKind.Number:
-                    voting = Create(ClsidNumber);
+                    voting = created = Create(ClsidNumber);
                     events = IidNumberEvents;
                     handler = _onAnswer;
                     SetProperty(voting, "BaseConnection", _connection);
@@ -153,7 +156,7 @@ public sealed class SunVoteDevice : IKeypadDevice
                     _log.Write($"投票の受け取りを準備（Number） 質問の種類={question.Kind}");
                     break;
                 case QuestionKind.Attendance:
-                    voting = Create(ClsidSignIn);
+                    voting = created = Create(ClsidSignIn);
                     events = IidSignInEvents;
                     handler = _onSignIn;
                     SetProperty(voting, "BaseConnection", _connection);
@@ -174,6 +177,7 @@ public sealed class SunVoteDevice : IKeypadDevice
         }
         catch (DeviceException)
         {
+            DropUnstarted(created);
             StopVotingCore();
             throw;
         }
@@ -181,9 +185,17 @@ public sealed class SunVoteDevice : IKeypadDevice
         {
             var inner = ex is TargetInvocationException { InnerException: { } i } ? i : ex;
             _log.Write($"投票の受け取りを始められなかった {inner.GetType().Name} 0x{inner.HResult:X8} {inner.Message}");
+            DropUnstarted(created);
             StopVotingCore();
             throw new DeviceException($"受信機で投票の受け取りを始められませんでした。実機での投票はまだ確認できていません。記録ファイルを開発の担当に送ってください。（{inner.Message}）", inner);
         }
+    }
+
+    /// <summary>設定の途中で失敗して、まだ使い始めていない投票の部品を放す（出来事の登録より前なので、放すだけでよい）。</summary>
+    private void DropUnstarted(object? created)
+    {
+        if (created is null || ReferenceEquals(created, _voting)) return;
+        Cleanup("作りかけの投票の部品の片付け", () => Marshal.FinalReleaseComObject(created));
     }
 
     private void StopVotingCore(bool resumeCheck = true)
@@ -239,14 +251,15 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     private void OnAnswer(string baseTag, int keyId, string keyValue, double keyTime)
     {
-        _log.Write($"投票 KeyStatus 受信機={baseTag} 番号={keyId} 内容=[{keyValue}] 時間={keyTime}");
+        // 集計に渡すのが先。記録はそのあと（記録でつまずいても、票は失わない）
         KeyPressed?.Invoke(new KeyPress(keyId, VendorKeyValue.Normalize(_votingKind, keyValue), DateTimeOffset.Now));
+        _log.Write($"投票 KeyStatus 受信機={baseTag} 番号={keyId} 内容=[{keyValue}] 時間={keyTime}");
     }
 
     private void OnSignIn(string baseTag, int keyId, int valueType, string keyValue)
     {
-        _log.Write($"出席 KeyStatus 受信機={baseTag} 番号={keyId} 種類={valueType} 内容=[{keyValue}]");
         KeyPressed?.Invoke(new KeyPress(keyId, VendorKeyValue.Normalize(QuestionKind.Attendance, keyValue), DateTimeOffset.Now));
+        _log.Write($"出席 KeyStatus 受信機={baseTag} 番号={keyId} 種類={valueType} 内容=[{keyValue}]");
     }
 
     private static bool IsVendorFailure(Exception ex) =>
@@ -255,19 +268,30 @@ public sealed class SunVoteDevice : IKeypadDevice
 
     public void Connect()
     {
-        if (_connection is not null) return;
+        if (_connection is not null)
+        {
+            if (!_needsReopen) return;
+            // 前の接続は、失敗したか切れている。持ったままでは二度と開き直せないので、片づけてからやり直す
+            _log.Write("前の接続がつながっていないので、閉じてから開き直す");
+            Dispose();
+        }
+        object? opening = null;
         try
         {
             // 部品の定義では Open(Mode, BaseIDs)。受信機のアドレスは、別にある BaseIP という設定に入れる
             var target = _openIds;
             _log.Write($"接続を開始 受信機番号={_openIds} 接続の種類={ReceiverConnection.Label(_mode)}({_mode}) {(IsNetwork ? $"BaseIP={_address} " : "")}通信部品={(_vendorFolder is null ? "PC に登録済みの物" : _vendorFolder)}");
-            var connection = Create(ClsidBaseConnection);
+            var connection = opening = Create(ClsidBaseConnection);
             ComEventsHelper.Combine(connection, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
             SetProperty(connection, "ProtocolType", 0); // 旧ソフトと同じ値
             if (IsNetwork) SetProperty(connection, "BaseIP", _address);
             Invoke(connection, "Open", _mode, target);
             _connection = connection;
             _log.Write("Open を呼び出し済み。受信機からの知らせ（BaseOnLine）を待つ");
+        }
+        catch (Exception) when (DropUnopened(opening))
+        {
+            throw; // ここには来ない（DropUnopened はいつも false。片づけだけして、下の catch に任せる）
         }
         catch (COMException ex) when ((uint)ex.HResult == 0x80040154)
         {
@@ -288,6 +312,25 @@ public sealed class SunVoteDevice : IKeypadDevice
                 : $"受信機につなげませんでした。USB を挿し直してからもう一度試してください。（{inner.Message}）", inner);
         }
     }
+
+    /// <summary>
+    /// 開く途中で失敗した接続の部品を片づける（出来事の登録を外して、放す）。
+    /// 残しておくと、あとから届いた知らせが、偽の「つながった」「切れた」になる。いつも false を返す。
+    /// </summary>
+    private bool DropUnopened(object? opening)
+    {
+        if (opening is null || ReferenceEquals(opening, _connection)) return false;
+        Cleanup("開きかけの接続の片付け", () =>
+        {
+            ComEventsHelper.Remove(opening, IidBaseConnectionEvents, DispIdBaseOnLine, _onBase);
+            Marshal.FinalReleaseComObject(opening);
+        });
+        return false;
+    }
+
+    /// <summary>設定の途中で失敗した機器チェックの部品を放す（出来事の登録より前なので、放すだけでよい）。</summary>
+    private void DropUnused(string what, object part) =>
+        Cleanup(what, () => Marshal.FinalReleaseComObject(part));
 
     public void StartMonitoring()
     {
@@ -320,8 +363,16 @@ public sealed class SunVoteDevice : IKeypadDevice
                     if (_test is null)
                     {
                         var test = Create(ClsidHardwareTest);
-                        SetProperty(test, "BaseConnection", connection);
-                        ComEventsHelper.Combine(test, IidHardwareTestEvents, DispIdKeyMonitorStatus, _onKey);
+                        try
+                        {
+                            SetProperty(test, "BaseConnection", connection);
+                            ComEventsHelper.Combine(test, IidHardwareTestEvents, DispIdKeyMonitorStatus, _onKey);
+                        }
+                        catch
+                        {
+                            DropUnused("作りかけの HardwareTest の片付け", test);
+                            throw;
+                        }
                         _test = test;
                     }
                     // 値はメーカーのサンプルと同じ
@@ -334,7 +385,8 @@ public sealed class SunVoteDevice : IKeypadDevice
                     _log.Write($"機器チェックを開始（HardwareTest.Start の返事={answer}）");
                     return;
                 }
-                catch (Exception ex) when (IsVendorFailure(ex))
+                // 取り込んだ通信部品では、機能を作れないときに DeviceException になる。そのときも HardwareMonitor で試す
+                catch (Exception ex) when (ex is DeviceException || IsVendorFailure(ex))
                 {
                     var inner = Unwrap(ex);
                     _testUnusable = true;
@@ -344,8 +396,16 @@ public sealed class SunVoteDevice : IKeypadDevice
             if (_monitor is null)
             {
                 var monitor = Create(ClsidHardwareMonitor);
-                SetProperty(monitor, "BaseConnection", connection);
-                ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+                try
+                {
+                    SetProperty(monitor, "BaseConnection", connection);
+                    ComEventsHelper.Combine(monitor, IidHardwareMonitorEvents, DispIdKeyStatus, _onKey);
+                }
+                catch
+                {
+                    DropUnused("作りかけの HardwareMonitor の片付け", monitor);
+                    throw;
+                }
                 _monitor = monitor;
             }
             SetProperty(_monitor, "Enabled", true);
@@ -392,6 +452,8 @@ public sealed class SunVoteDevice : IKeypadDevice
         _log.Write($"BaseOnLine 受信機番号={baseId} 状態={baseState}");
         // 旧ソフトの読み方：1 がつながった、0 が切れた、-1 がつなぎ方の間違い、-2 が受信機の間違い、-3 が差し込み口の間違い
         var reason = ReceiverScan.StateText(baseState) + (baseState == -2 ? "。受信機の番号とアドレスを確かめてください" : "");
+        // 「つながった」以外なら、次に「接続」を押されたときに開き直す
+        _needsReopen = baseState != 1;
         BaseStateChanged?.Invoke(baseId, baseState);
         ConnectionChanged?.Invoke(baseState == 1, $"受信機 {baseId}番（{reason}）");
     }
@@ -448,6 +510,7 @@ public sealed class SunVoteDevice : IKeypadDevice
         }
         _testUnusable = false;
         _checkByMonitor = false;
+        _needsReopen = false;
         if (_connection is { } connection)
         {
             _connection = null;

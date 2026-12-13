@@ -30,6 +30,13 @@ namespace Keypoll.PowerPointAddIn
         public bool Checking;
         public bool CheckDone;
         public int CheckTotal, CheckResponded, CheckStop, CheckWarn;
+        /// <summary>
+        /// 頼みごとは送ったかもしれないが、返事を待ちきれずに打ち切った。
+        /// 受信機アプリの側では、このあとで頼みごとが実行されることがある。
+        /// </summary>
+        public bool NoAnswer;
+        /// <summary>受信機アプリが返事をした（断りの返事も含む）。つながらない、待ちきれない、読めない、のときは false。</summary>
+        public bool Answered;
     }
 
     /// <summary>つなぐ先と役目の保存。受信機アプリの設定と同じフォルダに置く。</summary>
@@ -94,12 +101,18 @@ namespace Keypoll.PowerPointAddIn
             {
                 var task = Task.Run(() => settings.UseServer ? ExchangeLan(settings, json) : Exchange(json));
                 if (!task.Wait(TimeoutMs))
-                    return Fail(settings.UseServer ? "サーバー PC の受信機アプリからの返事がありません。" : "受信機アプリからの返事がありません。");
+                {
+                    var late = Fail(settings.UseServer ? "サーバー PC の受信機アプリからの返事がありません。" : "受信機アプリからの返事がありません。");
+                    late.NoAnswer = true;
+                    return late;
+                }
                 return Parse(task.Result);
             }
             catch (AggregateException ex)
             {
-                var inner = ex.InnerException;
+                // 別の所で待った接続の失敗は、AggregateException が入れ子になって届く（すぐ断られたとき、宛先に届く道が無いとき）。
+                // ほどいてから見分けないと、「つながりません」の知らせにならない
+                var inner = ex.Flatten().InnerException;
                 if (settings.UseServer && (inner is SocketException || inner is IOException || inner is TimeoutException))
                 {
                     return Fail("サーバー PC の受信機アプリにつながりません。アドレス、LAN ケーブル、サーバー PC の「設定」を確かめてください。");
@@ -170,7 +183,7 @@ namespace Keypoll.PowerPointAddIn
             }
         }
 
-        private static LinkReply Fail(string error) => new LinkReply { Ok = false, Error = error };
+        internal static LinkReply Fail(string error) => new LinkReply { Ok = false, Error = error };
 
         private static LinkReply Parse(string json)
         {
@@ -190,6 +203,7 @@ namespace Keypoll.PowerPointAddIn
             if (root == null) return Fail("受信機アプリからの返事が空でした。");
             var reply = new LinkReply
             {
+                Answered = true,
                 Ok = root.TryGetValue("ok", out var ok) && ok is bool okValue && okValue,
                 Error = root.TryGetValue("error", out var error) ? Convert.ToString(error) : "",
                 DeviceConnected = root.TryGetValue("deviceConnected", out var dc) && dc is bool dcValue && dcValue,

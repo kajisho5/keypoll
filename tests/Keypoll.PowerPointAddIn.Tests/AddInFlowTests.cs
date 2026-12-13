@@ -952,10 +952,14 @@ namespace Keypoll.PowerPointAddIn.Tests
 
                 // --- バックアップに回答数が映る ---
                 LinkPipe.Settings = backup;
-                backupAddIn.PollNow();
-                Thread.Sleep(500);
-                backupAddIn.PollNow();
-                Assert.StartsWith("バックアップ：メイン PC が受付中　", BackupDetail());
+                // 返事は別の所で待つので、決まった時間では待たない（手元に残っていた古い返事を先に読むこともある）。映るまで確かめ続ける
+                var seen = Stopwatch.StartNew();
+                while (!BackupDetail().StartsWith("バックアップ：メイン PC が受付中　", StringComparison.Ordinal))
+                {
+                    Assert.True(seen.Elapsed < TimeSpan.FromSeconds(30), "バックアップに、メイン PC の受付が映りませんでした（" + BackupDetail() + "／" + backupAddIn.GetLabel(new FakeControl(Ribbon.Status)) + "）");
+                    Thread.Sleep(100);
+                    backupAddIn.PollNow();
+                }
                 Assert.True(Responded(BackupDetail()) >= 10);
 
                 // --- バックアップが先に「締切」「結果」まで進めても、メインの受付は閉じない。今ある分の結果を出す ---
@@ -1011,6 +1015,246 @@ namespace Keypoll.PowerPointAddIn.Tests
                 Assert.Empty(backupMessages);
                 Assert.False(LinkPipe.Send(QuestionSpec.TallyJsonFor(question.Tags.Item("KEYPOLL_ID"))).IsOpen);
 
+                backupApp.SlideShowWindows.Clear();
+                backupAddIn.HandleSlideShowEnd();
+                LinkPipe.Settings = main;
+                EndShow();
+                Assert.Empty(_messages);
+                Assert.Empty(backupMessages);
+            }
+            finally
+            {
+                var none = Array.CreateInstance(typeof(object), 0);
+                backupAddIn.OnDisconnection(0, ref none);
+            }
+        }
+
+        [Fact]
+        public void サーバーPCにつながらないときは_つながらないと知らせる()
+        {
+            // だれも待っていない番号と、引けない名前。すぐ断られても、待ちきれなくても、同じ知らせになる
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            foreach (var address in new[] { "127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture), "keypoll-nai-server.invalid" })
+            {
+                LinkPipe.Settings = new LinkSettings { UseServer = true, Address = address, Key = "mihon-kagi-2468" };
+                var reply = LinkPipe.Send(QuestionSpec.StatusJson);
+                Assert.False(reply.Ok);
+                Assert.Contains("つながりません", reply.Error);
+                Assert.False(reply.Answered);
+
+                // タブのボタンでも、予期しない失敗としてではなく、つながらないと知らせる
+                Press(Ribbon.Refresh);
+                Assert.Empty(_messages);
+                Assert.Contains("つながりません", Label(Ribbon.Status));
+            }
+        }
+
+        [Fact]
+        public void 本文の先頭に質問文がある質問は_答えの名前がずれず_受信機アプリを開き直すと前の結果は出ない()
+        {
+            StartReceiver();
+            var question = NewSlide("好きな季節は？");
+            question.Shapes.AddBody("Q：好きな季節はどれですか\r①春\r②夏\r③秋\r④冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            Press(Ribbon.MakeQuestion);
+            Press(Ribbon.AddResult);
+            var result = _presentation.Slides.Item(2);
+            Assert.Empty(_messages);
+            string[] Names() => result.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.Contains("　")).ToArray();
+            string[] Percents(FakeSlide slide) =>
+                slide.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.EndsWith("%", StringComparison.Ordinal)).ToArray();
+
+            // 編集の画面の見本：質問文の行は答えの名前にしない（棒の置き場所と同じく、下から4行が答え）
+            var expectedNames = new[] { "1　春", "2　夏", "3　秋", "4　冬" };
+            Assert.Equal(expectedNames, Names());
+
+            // --- リハーサル：受付から結果まで ---
+            var show = StartShow();
+            GoTo(show, question);
+            Assert.True(Space());
+            PollUntil(() => Responded(Label(Ribbon.Detail)) >= 5, "回答数が増えませんでした");
+            Assert.True(Space());
+            Assert.True(Space());
+            var id = question.Tags.Item("KEYPOLL_ID");
+            var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
+            Assert.True(closed.Ok, closed.Error);
+            Assert.False(closed.IsOpen);
+            var expected = closed.ChoiceCounts.Select(c => BarLayout.Percent(c, closed.Responded)).ToArray();
+            Assert.Equal(expected, Percents(question));
+            GoTo(show, result);
+            Assert.Equal(expectedNames, Names());
+            Assert.Equal(expected, Percents(result));
+            EndShow();
+
+            // スライドショーをやり直しても、受信機アプリが覚えている結果は出る
+            show = StartShow();
+            GoTo(show, question);
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+            Assert.Equal(expected, Percents(question));
+            GoTo(show, result);
+            Assert.Equal(expected, Percents(result));
+            EndShow();
+
+            // --- 本番の前に、受信機アプリを開き直す（PowerPoint は開いたまま）---
+            _receiver.Kill();
+            _receiver.WaitForExit(10000);
+            _receiver.Dispose();
+            _receiver = null;
+            StartReceiver();
+            show = StartShow();
+            GoTo(show, question);
+            // リハーサルの結果は出さない。スペースキーで、受付を最初から始められる
+            Assert.Equal("スペースキーで受付を始めます", Label(Ribbon.Detail));
+            Assert.Empty(question.Drawn);
+            GoTo(show, result);
+            Assert.Equal("結果を出せませんでした", Label(Ribbon.Detail));
+            Assert.Empty(Percents(result));
+            GoTo(show, question);
+            Assert.True(Space());
+            Assert.StartsWith("受付中　", Label(Ribbon.Detail));
+            Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(id)).IsOpen);
+            Assert.True(Space());
+            Assert.StartsWith("締め切りました　", Label(Ribbon.Detail));
+            EndShow();
+            Assert.Empty(_messages);
+
+            // --- 編集の画面で受付中にしたスライドを消しても、次の受付開始は止まらない ---
+            var gone = NewSlide("あとで消すスライド");
+            gone.Shapes.AddBody("はい\rいいえ\rどちらでもない\r分からない");
+            Select(gone);
+            Press(Ribbon.MakeQuestion);
+            Press(Ribbon.Open);
+            Assert.Empty(_messages);
+            Assert.StartsWith("受付中　", Label(Ribbon.Detail));
+            gone.Gone = true;
+            Select(question);
+            Press(Ribbon.Open);
+            Assert.Empty(_messages);
+            Assert.StartsWith("受付中　", Label(Ribbon.Detail));
+            Assert.True(LinkPipe.Send(QuestionSpec.TallyJsonFor(id)).IsOpen);
+            Press(Ribbon.Close);
+            Assert.Empty(_messages);
+            Assert.False(LinkPipe.Send(QuestionSpec.TallyJsonFor(id)).IsOpen);
+
+            // スライドショーの出来事も、消えたスライドでは止まらない
+            show = StartShow();
+            GoTo(show, question);
+            Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+            EndShow();
+            Assert.Empty(_messages);
+        }
+
+        [Fact]
+        public void バックアップは_時間切れで締め切られた質問を_メインと同じ回数のスペースで進める()
+        {
+            int port;
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            const string key = "mihon-kagi-1357";
+            StartReceiver("--lan-port " + port.ToString(CultureInfo.InvariantCulture) + " --lan-key " + key);
+            var main = new LinkSettings { UseServer = true, Address = "127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture), Key = key };
+            var backup = main.Copy();
+            backup.WatchOnly = true;
+            LinkPipe.Settings = main;
+
+            // --- メイン PC：制限時間 10 秒の質問 ---
+            var question = NewSlide("いちばん暑い季節は？");
+            question.Shapes.AddBody("春\r夏\r秋\r冬");
+            Select(question);
+            _addIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            _addIn.OnDropDown(new FakeControl(Ribbon.TimeLimit), "", Array.IndexOf(QuestionSpec.TimeLimits, 10));
+            Press(Ribbon.MakeQuestion);
+            Assert.Empty(_messages);
+            var id = question.Tags.Item("KEYPOLL_ID");
+
+            // --- バックアップ PC：同じファイルを開いた別の PowerPoint ---
+            var backupApp = new FakeApp();
+            var backupEdit = new FakeWindow();
+            backupApp.Windows.Add(backupEdit);
+            var backupPresentation = new FakePresentation();
+            var backupAddIn = new Connect();
+            var backupMessages = new List<string>();
+            backupAddIn.ShowMessage = backupMessages.Add;
+            backupAddIn.SaveLink = saved => { };
+            backupAddIn.Attach(backupApp);
+            backupAddIn.OnRibbonLoad(new FakeRibbon());
+            var backupQuestion = backupPresentation.Slides.Add(1, 12);
+            backupQuestion.Shapes.AddTitle("いちばん暑い季節は？");
+            backupQuestion.Shapes.AddBody("春\r夏\r秋\r冬");
+            backupQuestion.Tags.Add("KEYPOLL_ID", id); // 同じファイルなので、質問の識別子も同じ
+            backupEdit.View.Current = backupQuestion;
+            backupAddIn.OnDropDown(new FakeControl(Ribbon.Choices), "", 4 - QuestionSpec.MinChoices);
+            backupAddIn.OnDropDown(new FakeControl(Ribbon.TimeLimit), "", Array.IndexOf(QuestionSpec.TimeLimits, 10));
+            backupAddIn.OnButton(new FakeControl(Ribbon.MakeQuestion));
+            Assert.Empty(backupMessages);
+            Assert.Equal("10", backupQuestion.Tags.Item("KEYPOLL_TIME"));
+            string BackupDetail() => backupAddIn.GetLabel(new FakeControl(Ribbon.Detail));
+            string[] Percents(FakeSlide slide) =>
+                slide.Drawn.Where(s => s.Kind == "text").Select(s => s.TextFrame.TextRange.Text).Where(t => t.EndsWith("%", StringComparison.Ordinal)).ToArray();
+            void BackupPollUntil(string start, string what)
+            {
+                var limit = Stopwatch.StartNew();
+                while (!BackupDetail().StartsWith(start, StringComparison.Ordinal))
+                {
+                    Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), what + "（今の表示：" + BackupDetail() + "）");
+                    Thread.Sleep(100);
+                    backupAddIn.PollNow();
+                }
+            }
+
+            try
+            {
+                // --- 1回目のスペース：メインは受付開始、バックアップは見はじめる ---
+                LinkPipe.Settings = backup;
+                var backupShow = new FakeWindow();
+                backupApp.SlideShowWindows.Add(backupShow);
+                backupAddIn.HandleSlideShowBegin(backupShow);
+                backupShow.View.Current = backupQuestion;
+                backupAddIn.HandleSlideShowNextSlide(backupShow);
+                Assert.True(backupAddIn.HandleSpaceKey());
+                Assert.Equal("バックアップ：メイン PC の受付開始を待っています", BackupDetail());
+
+                LinkPipe.Settings = main;
+                var show = StartShow();
+                GoTo(show, question);
+                Assert.True(Space());
+                Assert.StartsWith("受付中　残り ", Label(Ribbon.Detail));
+
+                // --- バックアップに、受付中の残り時間が映り、時間が来ると締切になる ---
+                LinkPipe.Settings = backup;
+                BackupPollUntil("バックアップ：メイン PC が受付中　残り ", "バックアップに受付中の表示が出ませんでした");
+                BackupPollUntil("バックアップ：時間になったのでメイン PC の受付が締め切られました　", "バックアップが時間切れに気づきませんでした");
+                var closed = LinkPipe.Send(QuestionSpec.TallyJsonFor(id));
+                Assert.True(closed.Ok, closed.Error);
+                Assert.False(closed.IsOpen);
+                var expected = closed.ChoiceCounts.Select(c => BarLayout.Percent(c, closed.Responded)).ToArray();
+                Assert.Empty(Percents(backupQuestion)); // 結果は、次のスペースまで出さない
+
+                LinkPipe.Settings = main;
+                PollUntil(() => Label(Ribbon.Detail).StartsWith("時間になったので締め切りました　", StringComparison.Ordinal), "時間切れで締め切られませんでした");
+
+                // --- 2回目のスペース：どちらも結果を出す ---
+                Assert.True(Space());
+                Assert.StartsWith("結果を出しました　", Label(Ribbon.Detail));
+                Assert.Equal(expected, Percents(question));
+                LinkPipe.Settings = backup;
+                Assert.True(backupAddIn.HandleSpaceKey());
+                Assert.StartsWith("結果を出しました　", BackupDetail());
+                Assert.Equal(expected, Percents(backupQuestion));
+                Assert.DoesNotContain(backupQuestion.Drawn, s => s.Tags.Item("KEYPOLL_TIMER") == "1");
+
+                // --- 3回目のスペース：どちらも PowerPoint に渡す（次のスライドへ進む）---
+                Assert.False(backupAddIn.HandleSpaceKey());
+                LinkPipe.Settings = main;
+                Assert.False(Space());
+
+                LinkPipe.Settings = backup;
                 backupApp.SlideShowWindows.Clear();
                 backupAddIn.HandleSlideShowEnd();
                 LinkPipe.Settings = main;

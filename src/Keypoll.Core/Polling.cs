@@ -34,6 +34,10 @@ public sealed record Question
     public string? Validate()
     {
         if (string.IsNullOrWhiteSpace(Id)) return "質問の識別子がありません。";
+        // 通信で届いた設定は、種類が番号で書いてあったり、欄が null だったりすることがある。ここで断る
+        if (!Enum.IsDefined(Kind)) return "知らない種類の質問です。";
+        if (Text is null) return "質問文がありません。";
+        if (CorrectChoices is null) return "正解の欄が正しくありません。";
         if (Id.Length > 100) return "質問の識別子が長すぎます。";
         if (Text.Length > 500) return "質問文が長すぎます。";
         if (TimeLimitSeconds is <= 0 or > 3600) return "制限時間は 1 秒から 3600 秒の間にしてください。";

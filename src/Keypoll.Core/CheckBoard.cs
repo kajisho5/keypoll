@@ -36,7 +36,8 @@ public sealed class CheckBoard
     public static string? RangeProblem(int firstKeypad, int keypadCount)
     {
         if (keypadCount is < 1 or > MaxKeypads) return $"台数は 1 から {MaxKeypads} の間で入れてください。";
-        if (firstKeypad < 1 || firstKeypad + keypadCount - 1 > MaxKeypadId)
+        // 足し算にすると、とても大きい番号で桁があふれて負になり、確かめをすり抜ける。引き算で比べる
+        if (firstKeypad < 1 || firstKeypad > MaxKeypadId - keypadCount + 1)
             return $"キーパッドの番号は 1 から {MaxKeypadId} の間に収まるようにしてください（最初の番号と台数を確かめてください）。";
         return null;
     }

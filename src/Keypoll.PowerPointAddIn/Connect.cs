@@ -173,6 +173,13 @@ namespace Keypoll.PowerPointAddIn
         private int _generation;
         private Task<LinkReply> _poll;
         private int _pollGeneration;
+        /// <summary>0.4 秒ごとの集計の頼みごとが失敗した理由。同じ理由を記録ファイルに書き続けないために覚える。</summary>
+        private string _pollProblem;
+        /// <summary>
+        /// 「受付開始」の返事を待ちきれなかった質問。受信機アプリでは、あとから受付が始まっているかもしれない。
+        /// スライドを離れるとき、スライドショーを終えるときに、名指しで締め切る。
+        /// </summary>
+        private string _maybeStartedId;
         private bool _inTick;
 
         /// <summary>締め切った質問の集計。結果スライドを後からもう一度出すときに使う。</summary>
@@ -198,6 +205,8 @@ namespace Keypoll.PowerPointAddIn
         private readonly HashSet<string> _shown = new HashSet<string>();
         /// <summary>バックアップ（見るだけ）で、締切にあたるスペースをもう受け取った質問。メイン PC と押す回数をそろえるための物。</summary>
         private string _watchClosePressed;
+        /// <summary>バックアップ（見るだけ）で見ている、制限時間つきの受付の、時間が来る時刻。受付中の返事を見るたびに決め直す。</summary>
+        private DateTime? _watchDue;
         private CountBox _box;
         private string _boxText;
 
@@ -338,6 +347,7 @@ namespace Keypoll.PowerPointAddIn
         private void ChangeLink(LinkSettings next)
         {
             StopFollowing();
+            ForgetOpenTallies();
             LinkPipe.Settings = next;
             Invalidate(Ribbon.ServerAddress);
             Invalidate(Ribbon.ServerKey);
@@ -346,6 +356,22 @@ namespace Keypoll.PowerPointAddIn
             _generation++;
             ApplyReply(LinkPipe.Send(QuestionSpec.StatusJson), _generation);
             SaveLink(next);
+        }
+
+        /// <summary>
+        /// 見るだけの間に覚えた「まだ受付中」の集計を、手元から外す。つなぐ先や役目を替えたあとに、
+        /// 途中の数字を締切済みの結果として出し続けたり、その質問のスペースキーを PowerPoint に渡したりしないため。
+        /// 外した質問は、次に聞かれたときに受信機アプリに確かめ直す。
+        /// </summary>
+        private void ForgetOpenTallies()
+        {
+            var open = new List<string>();
+            foreach (var pair in _closedTallies) if (pair.Value.IsOpen) open.Add(pair.Key);
+            foreach (var id in open)
+            {
+                _closedTallies.Remove(id);
+                _shown.Remove(id);
+            }
         }
 
         /// <summary>バックアップ（見るだけ）として動いているか。</summary>
@@ -806,18 +832,34 @@ namespace Keypoll.PowerPointAddIn
             RemoveCountdown();
             _activeSlide = slide;
             _activeSpec = spec;
+            _watchDue = null;
             if (WatchOnly) return StartWatching(spec);
             var reply = LinkPipe.Send(spec.ToStartJson(join, TitleOf(slide)));
             if (!reply.Ok)
             {
                 _activeId = null;
+                // 返事を待ちきれなかっただけなら、受信機アプリでは受付が始まっているかもしれない。離れるときに締め切れるよう覚える
+                if (reply.NoAnswer) _maybeStartedId = spec.Id;
                 var failure = reply.Error.Length > 0 ? reply.Error : "受付を始められませんでした。";
                 SetDetail("受付を始められませんでした");
                 ShowBox("受付できていません", true);
                 StopTimerIfIdle();
                 return failure;
             }
+            if (join && reply.HasTally && !reply.IsOpen)
+            {
+                // 合流しようとした質問は、受信機アプリでもう締め切ってあった（ほかの PC が締め切った、時間切れ、など）。
+                // 受付中として扱わず、締切済みとして覚える。次のスペースで結果が出る
+                _activeId = null;
+                _maybeStartedId = null;
+                _closedTallies[spec.Id] = reply;
+                SetDetail("締め切りました　" + Progress(reply));
+                ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture) + "　締切", false);
+                StopTimerIfIdle();
+                return null;
+            }
             _activeId = spec.Id;
+            _maybeStartedId = null; // 始まった（別の質問を覚えていても、受信機アプリは新しい受付を始めるときに前の受付を閉じる）
             _closedTallies.Remove(spec.Id);
             _shown.Remove(spec.Id);
             ShowOpen(reply);
@@ -867,8 +909,18 @@ namespace Keypoll.PowerPointAddIn
         private void RemoveCountdown()
         {
             if (_activeSlide == null) return;
-            dynamic shape = FindCountdown(_activeSlide);
-            if (shape != null) shape.Delete();
+            try
+            {
+                dynamic shape = FindCountdown(_activeSlide);
+                if (shape != null) shape.Delete();
+            }
+            catch (COMException ex)
+            {
+                // 覚えていたスライドが、もう無い（スライドを消した、ファイルを閉じた）。残り時間の表示もいっしょに消えている。
+                // ここで止まると、次の受付開始もスライドショーの出来事も全部失敗し続けるので、記録して、スライドを手放して続ける
+                AddInLog.Write(ex);
+                _activeSlide = null;
+            }
         }
 
         private static object FindCountdown(object slide)
@@ -952,8 +1004,12 @@ namespace Keypoll.PowerPointAddIn
             _generation++;
             _activeId = null;
             RemoveCountdown();
+            // 受付を終えたスライドは持ち続けない（あとで消されたスライドに触って失敗しないように）
+            _activeSlide = null;
             if (WatchOnly) return StopWatching(expectedId);
             var reply = LinkPipe.Send(expectedId != null ? QuestionSpec.CloseJsonFor(expectedId) : QuestionSpec.CloseJson);
+            // 始まったかもしれない質問も、この締切で閉じた（名指しなしの締切は、今の受付を閉じる）
+            if (reply.Answered && (expectedId == null || expectedId == _maybeStartedId)) _maybeStartedId = null;
             StopTimerIfIdle();
             if (!reply.Ok)
             {
@@ -969,6 +1025,22 @@ namespace Keypoll.PowerPointAddIn
             }
             SetDetail("締め切りました　" + Progress(reply));
             return null;
+        }
+
+        /// <summary>
+        /// 「受付開始」の返事を待ちきれなかった質問を、名指しで締め切る。受信機アプリで始まっていなければ、何も閉じない
+        /// （名指しの締切は、ほかの質問の受付を閉じない）。受信機アプリの返事が無い間は覚えたままにして、次の機会にもう一度送る。
+        /// </summary>
+        private void CloseMaybeStarted()
+        {
+            if (_maybeStartedId == null || WatchOnly) return;
+            var reply = LinkPipe.Send(QuestionSpec.CloseJsonFor(_maybeStartedId));
+            if (!reply.Answered)
+            {
+                SetDetail("受付開始の返事が無かった質問を、締め切れたか確かめられていません");
+                return;
+            }
+            _maybeStartedId = null;
         }
 
         // ---- バックアップ（見るだけ）----
@@ -1062,9 +1134,11 @@ namespace Keypoll.PowerPointAddIn
                 if (_poll != null)
                 {
                     if (!_poll.IsCompleted) return;
-                    var reply = _poll.Result;
+                    var poll = _poll;
                     var generation = _pollGeneration;
+                    // 先に手放す。失敗した頼みごとを持ち続けると、次の集計を二度と頼めなくなる
                     _poll = null;
+                    var reply = ReadPoll(poll);
                     ApplyReply(reply, generation);
                     FollowWith(reply);
                     // 起動してすぐは、返事はあっても機器にはまだつながっていない。つながるまで（か期限まで）確かめ続ける
@@ -1079,6 +1153,27 @@ namespace Keypoll.PowerPointAddIn
             {
                 _inTick = false;
             }
+        }
+
+        /// <summary>
+        /// 別の所で頼んだ集計の返事を読む。頼みごとそのものが予期しない失敗で終わっていたら、
+        /// 記録して、返事なしと同じ扱いにする（理由はタブの表示に出る）。次の 0.4 秒で頼み直す。
+        /// </summary>
+        private LinkReply ReadPoll(Task<LinkReply> poll)
+        {
+            if (!poll.IsFaulted)
+            {
+                _pollProblem = null;
+                return poll.Result;
+            }
+            var problem = poll.Exception.Flatten().InnerException;
+            // 同じ失敗が 0.4 秒ごとに続くことがある。記録は、理由が変わったときだけ書く
+            if (_pollProblem != problem.Message)
+            {
+                _pollProblem = problem.Message;
+                AddInLog.Write(problem);
+            }
+            return LinkPipe.Fail("受信機アプリとの通信で問題が起きました。記録：" + AddInLog.FilePath + "（" + problem.Message + "）");
         }
 
         /// <summary>集計を頼む。返事を待つ間に PowerPoint が止まらないよう、別の所で待つ。</summary>
@@ -1132,6 +1227,21 @@ namespace Keypoll.PowerPointAddIn
                 }
                 else
                 {
+                    if (reply.IsOpen && reply.SecondsLeft.HasValue) _watchDue = DateTime.UtcNow.AddSeconds(reply.SecondsLeft.Value);
+                    if (!reply.IsOpen && QuestionSpec.ClosedByTimeLimit(_watchDue, DateTime.UtcNow))
+                    {
+                        // 制限時間が来て、受信機アプリが締め切った。メイン PC は、ここから次のスペース1回で結果を出す。
+                        // バックアップも同じ回数で進むよう、締切にあたる1回を数えずに、次のスペースで結果を出す
+                        _closedTallies[reply.QuestionId] = reply;
+                        _activeId = null;
+                        _generation++;
+                        _watchClosePressed = null;
+                        _watchDue = null;
+                        SetDetail("バックアップ：時間になったのでメイン PC の受付が締め切られました　" + Progress(reply));
+                        ShowBox(reply.Responded.ToString(CultureInfo.InvariantCulture) + "　時間です", false);
+                        ShowCountdown("時間です");
+                        return;
+                    }
                     var left = reply.IsOpen && reply.SecondsLeft.HasValue
                         ? "残り " + reply.SecondsLeft.Value.ToString(CultureInfo.InvariantCulture) + " 秒" : null;
                     SetDetail((reply.IsOpen ? "バックアップ：メイン PC が受付中　" : "バックアップ：メイン PC が締め切りました　") + (left != null ? left + "　" : "") + Progress(reply));
@@ -1170,6 +1280,9 @@ namespace Keypoll.PowerPointAddIn
                 _showRunning = true;
                 _showWindow = window;
                 _shown.Clear();
+                // 前のスライドショー（リハーサルなど）の結果は、手元の覚えからは出さない。受信機アプリが覚えていれば、
+                // 質問スライドや結果スライドに入ったときに取り直す。受信機アプリを開き直して消した結果は、もう出ない
+                _closedTallies.Clear();
                 _watchClosePressed = null;
                 PrepareBox(window);
             }, false);
@@ -1416,6 +1529,7 @@ namespace Keypoll.PowerPointAddIn
                 try
                 {
                     if (_activeId != null) CloseVoting(_activeId);
+                    CloseMaybeStarted();
                     // 時間切れのあと、結果を出さずに終えたときの「時間です」を残さない
                     RemoveCountdown();
                     _activeSlide = null;
@@ -1442,6 +1556,7 @@ namespace Keypoll.PowerPointAddIn
         {
             StopFollowing();
             if (_activeId != null) CloseVoting(_activeId);
+            CloseMaybeStarted();
             RemoveCountdown(); // 時間切れのあと、結果を出さずに離れたときの「時間です」を残さない
             HideBox();
             if (slide == null) return;
@@ -1555,6 +1670,7 @@ namespace Keypoll.PowerPointAddIn
         /// 質問スライドの本文から、答えの名前を読み取る。
         /// 題名とアドインが描いた図形を除いて、行がいちばん多い文字の枠を本文とみなす。
         /// 2行に満たないときは名前なし（番号だけ）にする。
+        /// 行が答えの数より多いときは、下から数えた分を答えとする（上の行は質問文とみなす。棒の置き場所の決め方と同じ）。
         /// </summary>
         private static string[] ReadChoiceNames(object question, int count)
         {
@@ -1574,7 +1690,8 @@ namespace Keypoll.PowerPointAddIn
                 if (best == null || lines.Count > best.Count) best = lines;
             }
             if (best == null || best.Count < 2) return names;
-            for (var i = 0; i < count && i < best.Count; i++) names[i] = best[i];
+            var first = Math.Max(0, best.Count - count);
+            for (var i = 0; i < count && first + i < best.Count; i++) names[i] = best[first + i];
             return names;
         }
 
