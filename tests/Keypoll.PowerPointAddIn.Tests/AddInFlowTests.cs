@@ -952,10 +952,14 @@ namespace Keypoll.PowerPointAddIn.Tests
 
                 // --- バックアップに回答数が映る ---
                 LinkPipe.Settings = backup;
-                backupAddIn.PollNow();
-                Thread.Sleep(500);
-                backupAddIn.PollNow();
-                Assert.StartsWith("バックアップ：メイン PC が受付中　", BackupDetail());
+                // 返事は別の所で待つので、決まった時間では待たない（手元に残っていた古い返事を先に読むこともある）。映るまで確かめ続ける
+                var seen = Stopwatch.StartNew();
+                while (!BackupDetail().StartsWith("バックアップ：メイン PC が受付中　", StringComparison.Ordinal))
+                {
+                    Assert.True(seen.Elapsed < TimeSpan.FromSeconds(30), "バックアップに、メイン PC の受付が映りませんでした（" + BackupDetail() + "／" + backupAddIn.GetLabel(new FakeControl(Ribbon.Status)) + "）");
+                    Thread.Sleep(100);
+                    backupAddIn.PollNow();
+                }
                 Assert.True(Responded(BackupDetail()) >= 10);
 
                 // --- バックアップが先に「締切」「結果」まで進めても、メインの受付は閉じない。今ある分の結果を出す ---
