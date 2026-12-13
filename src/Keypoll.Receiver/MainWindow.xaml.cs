@@ -45,8 +45,10 @@ public partial class MainWindow : Window
         var dialog = new SaveFileDialog
         {
             Title = "投票の結果を書き出す",
-            Filter = "CSV ファイル (*.csv)|*.csv",
-            FileName = $"keypoll-vote-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+            Filter = "Excel ブック (*.xlsx)|*.xlsx|CSV ファイル (*.csv)|*.csv",
+            DefaultExt = ".xlsx",
+            AddExtension = true,
+            FileName = $"keypoll-vote-{DateTime.Now:yyyyMMdd-HHmm}",
         };
         if (dialog.ShowDialog(this) == true) _vm.ExportVotes(dialog.FileName);
     }

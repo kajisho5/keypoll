@@ -375,11 +375,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>投票を1回でも受け付けていれば、結果を書き出せる。</summary>
     public bool CanExportVotes => _pollHost.History().Count > 0;
 
-    /// <summary>投票の集計と、台ごとの回答を書き出す。知らせる文を返す。</summary>
+    /// <summary>投票の集計と、台ごとの回答を書き出す。名前が .xlsx なら Excel の1つのファイル（シート2枚）、それ以外は CSV の2つのファイル。</summary>
     public void ExportVotes(string path)
     {
         try
         {
+            if (PollExport.IsXlsx(path))
+            {
+                PollExport.WriteXlsx(path, _pollHost.History(), _roster);
+                ErrorText = "";
+                ReportText = $"投票の結果を書き出しました：{path}（シート「{PollExport.SummarySheet}」と「{PollExport.AnswersSheet}」）";
+                return;
+            }
             var answers = PollExport.Write(path, _pollHost.History(), _roster);
             ErrorText = "";
             ReportText = $"投票の結果を書き出しました：{path}（集計）、{answers}（台ごとの回答）";

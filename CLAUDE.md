@@ -72,7 +72,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
   - 受付中は 0.4 秒ごとに集計を取る。画面が2枚のときだけ、発表者側の画面に回答数を出す。
   - 受信機アプリの「設定」に「PowerPoint にアドインを入れる」「アドインを外す」。
 - 結果の保存、正解、制限時間（バージョン 0.10.0）：
-  - 受信機アプリの「投票の結果を書き出す」（まとめと、1台ずつの回答の CSV。`src/Keypoll.Core/PollExport.cs`）。届いた入力は1件ずつ `%APPDATA%\keypoll\votes` にも残す（`src/Keypoll.Receiver/VoteJournal.cs`）。
+  - 受信機アプリの「投票の結果を書き出す」（まとめと、1台ずつの回答。Excel 形式なら1つのファイルにシート「集計」「回答」、CSV なら2つのファイル。`src/Keypoll.Core/PollExport.cs`。Excel 形式は `src/Keypoll.Core/XlsxWriter.cs` が .NET に入っている部品だけで書く。バージョン 0.17.0）。届いた入力は1件ずつ `%APPDATA%\keypoll\votes` にも残す（`src/Keypoll.Receiver/VoteJournal.cs`）。
   - タブに「正解」（1つ選ぶ質問だけ。タグ `KEYPOLL_CORRECT`）、「制限時間」（タグ `KEYPOLL_TIME`）、「受信機アプリを起動」（`ReceiverLauncher.cs`。場所は `%APPDATA%\keypoll\addin\receiver-path.txt`）。
   - 制限時間は受信機アプリが数える（`PollHost`）。時間を過ぎた入力は受け付けず、次の頼みごとのときに締め切る。返事の `secondsLeft` を、アドインがスライドの右下（印 `KEYPOLL_TIMER`）に出す。
   - `PollHost` は、機器への指図（受付開始、停止）を集計の鍵（`_gate`）を持たずに行う。機器は画面のスレッドで動き、キーパッドの入力も同じスレッドから `Submit` に来るので、鍵を持ったまま待つと固まる。ここを変えるときは `PollHostTimingTests` を見る。
@@ -87,7 +87,7 @@ dotnet build tests/Keypoll.PowerPointAddIn.Tests -c Release
 ### 次にやること
 
 1. 利用者に本物の PowerPoint で試してもらい、`addin-error.txt` と気づいた点をもらって直す。
-2. 設計書にあって、まだ無い物：円グラフ（利用者の指定は横棒なので後回し）、Excel 形式での書き出し、複数選ぶ質問の正解、質問ごとの「手動で受付を始める」指定、旧ソフトの質問のうち取り込んでいない種類（選挙 14、順位づけ 15 など）。
+2. 設計書にあって、まだ無い物：円グラフと複数選ぶ質問の正解（利用者から「いらない」と聞いた。2026-12-13）、質問ごとの「手動で受付を始める」指定、旧ソフトの質問のうち取り込んでいない種類（選挙 14、順位づけ 15 など）。
 3. 実機での確かめ（LAN 接続、機器チェック、投票の受け取り）。利用者に Windows 10 / 11 の PC で試してもらい、記録ファイルをもらって直す。通信部品の定義は旧ソフトのインストーラー（利用者から受け取った物）の `Interop.SunVote.dll` の宣言から読んだ。設定の値と読み方は旧ソフトのプログラムで確かめた。
 
 ### 未確認のこと
